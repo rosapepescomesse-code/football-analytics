@@ -1,0 +1,31 @@
+# Football Analytics — guida all'installazione
+
+Il sito funziona così: scegli il giorno, cerchi la squadra e clicchi la partita. Il sito scarica da API-Football le ultime 10 partite delle due squadre (statistiche di squadra e dei singoli giocatori) e applica il metodo del progetto:
+- medie fatti/concessi (ultime 10, ultime 5, casa/trasferta) e indici incrociati;
+- frequenze individuali 1+/2+/3+… calcolate sulle presenze **da titolare** (tiri, tiri in porta, falli commessi e subiti, fuorigioco);
+- soglia prudente, alternativa aggressiva, mercati di squadra over/under, duelli potenziali sui falli, doppie suggerite;
+- etichette Interessante / Forte / Molto forte con criteri rigidi.
+
+Per ogni analisi servono circa 3-5 richieste. Le partite già scaricate restano salvate nel browser e non consumano altre richieste.
+
+## 1. Prendi la chiave API (gratis)
+1. Registrati su **dashboard.api-football.com** (non serve la carta di credito).
+2. Copia la tua **API key** dalla dashboard.
+3. Piano gratuito: 100 richieste al giorno. Se il piano gratuito non copre la stagione in corso o certi parametri, il sito te lo dice con un messaggio d'errore. In quel caso serve il piano Pro (7.500 richieste al giorno).
+
+## 2. Metti il sito online con Vercel (gratis)
+1. Crea un account su **github.com** e un nuovo repository, per esempio `football-analytics`.
+2. Carica dentro **tutti i file di questa cartella** (pulsante "Add file → Upload files"), mantenendo la cartella `api`.
+3. Crea un account su **vercel.com** usando "Continue with GitHub".
+4. Clicca **Add New → Project**, scegli il repository e poi **Deploy**.
+5. Nel progetto apri **Settings → Environment Variables** e aggiungi:
+   - `API_FOOTBALL_KEY` = la tua chiave
+   - (facoltativo) `APP_PASSWORD` = una password a tua scelta, così nessun altro consuma le tue richieste
+6. Vai su **Deployments → ⋯ → Redeploy** per attivare le variabili.
+7. Apri il link `https://….vercel.app`: è il tuo sito, funziona anche dal telefono.
+
+## Limiti da conoscere
+- **Titolarità**: viene stimata dalla continuità nelle ultime 5 gare (titolare in almeno 4 su 5 e nell'ultima partita). Il sito non conosce infortuni, squalifiche o probabili formazioni: controllale tu prima di giocare.
+- **Duelli**: l'API non dice su che fascia gioca un calciatore, quindi i duelli sono "potenziali" e vanno verificati.
+- **Competizioni**: di default il campione mescola campionato e coppe. Con la spunta "solo stessa competizione" usi solo partite del torneo in questione (campione più piccolo).
+- Le frequenze storiche non sono probabilità. Le quote non vengono cercate: le controlli tu.
