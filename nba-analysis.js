@@ -59,6 +59,8 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
   const gIds = games.map(g => g.id);
   const gIdx = new Map(gIds.map((id, i) => [id, i]));
   const homeOf = new Map(games.map(g => [g.id, g.teams.home.id === teamId]));
+  const oppOf = new Map(games.map(g => [g.id, g.teams.home.id === teamId ? g.teams.visitors.name : g.teams.home.name]));
+  const dateOf = new Map(games.map(g => [g.id, g.date]));
   const byP = new Map();
   for (const s of stats) {
     if (s.tid !== teamId || !gIdx.has(s.gid)) continue;
@@ -78,6 +80,7 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
     const tit = (s5 >= last5 - 1 && last5 >= 4 && playedLast)
       ? { label: 'stabile', ok: true, s5, last5 } : { label: 'incerto', ok: false, s5, last5 };
     const avgMin = Math.round(mean(apps.map(a => a.min)));
+    const games10 = apps.slice(0, 10).map(a => ({ date: dateOf.get(a.gid), opp: oppOf.get(a.gid), home: a.isHome, min: Math.round(a.min), points: a.points, reb: a.reb, ast: a.ast, tpm: a.tpm, pra: a.points + a.reb + a.ast }));
 
     for (const [m, def] of Object.entries(NBA_MARKETS)) {
       const vals = apps.map(def.get);
@@ -104,7 +107,7 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
           type: 'player', player: { id: p.id, name: p.name, pos: p.pos }, team: teamName,
           market: def.label, mkey: m, k, hits, n, r, h5, n5: f5.length,
           venue: { hits: vh, n: venue.length, label: isHomeNext ? 'in casa' : 'in trasferta' },
-          avg, avgMin, opp, oppValue: def.opp ? oppSum.l10.allowed : null, tit, level, odds: est.odds, p: est.p, series,
+          avg, avgMin, opp, oppValue: def.opp ? oppSum.l10.allowed : null, tit, level, odds: est.odds, p: est.p, series, games: games10,
         };
       };
       let prudent = null, aggr = null;
@@ -133,7 +136,7 @@ function explain(s) {
 
 function teamMarkets(A, B, names, minOdds) {
   const out = [];
-  const add = (label, samples, expected) => {
+  const add = (label, samples, expected, meta) => {
     const n = samples.length;
     if (n < 8) return;
     const sd = sdOf(samples);
@@ -143,7 +146,7 @@ function teamMarkets(A, B, names, minOdds) {
       if (hits / n < 0.7) break;
       const est = estimate(hits, n, normalAtLeast(expected, sd, L + 1));
       if (est.odds >= minOdds) {
-        out.push(mk(label, `Over ${fmt(line)}`, hits, n, expected, expected >= line + 4 ? 'favorevole' : expected < line ? 'sfavorevole' : 'neutro', est, samples.map(v => v > line)));
+        out.push(mk(label, `Over ${fmt(line)}`, hits, n, expected, expected >= line + 4 ? 'favorevole' : expected < line ? 'sfavorevole' : 'neutro', est, samples.map(v => v > line), { ...meta, dir: 'over', k: line }));
         break;
       }
     }
@@ -152,23 +155,23 @@ function teamMarkets(A, B, names, minOdds) {
       if (hits / n < 0.7) break;
       const est = estimate(hits, n, 1 - normalAtLeast(expected, sd, L + 1));
       if (est.odds >= minOdds) {
-        out.push(mk(label, `Under ${fmt(line)}`, hits, n, expected, expected <= line - 4 ? 'favorevole' : expected > line ? 'sfavorevole' : 'neutro', est, samples.map(v => v < line)));
+        out.push(mk(label, `Under ${fmt(line)}`, hits, n, expected, expected <= line - 4 ? 'favorevole' : expected > line ? 'sfavorevole' : 'neutro', est, samples.map(v => v < line), { ...meta, dir: 'under', k: line }));
         break;
       }
     }
   };
-  const mk = (label, line, hits, n, expected, opp, est, series) => {
+  const mk = (label, line, hits, n, expected, opp, est, series, meta) => {
     const r = hits / n;
     let level = r >= 0.85 && n >= 16 && opp === 'favorevole' ? LEVELS.MF : r >= 0.75 ? LEVELS.F : LEVELS.INT;
     if (opp === 'sfavorevole') level = LEVELS.INT;
-    return { type: 'team', label, line, hits, n, r, expected: r1(expected), opp, level, odds: est.odds, p: est.p, series,
+    return { type: 'team', label, line, hits, n, r, expected: r1(expected), opp, level, odds: est.odds, p: est.p, series, ...meta,
       text: `${hits}/${n} nei campioni incrociati. Indice incrociato ${fmt(expected)}.` };
   };
   const a10 = A.recs.slice(0, 10), b10 = B.recs.slice(0, 10);
-  add(`Punti ${names.A}`, [...a10.map(r => r.scored), ...b10.map(r => r.allowed)], (A.l10.scored + B.l10.allowed) / 2);
-  add(`Punti ${names.B}`, [...b10.map(r => r.scored), ...a10.map(r => r.allowed)], (B.l10.scored + A.l10.allowed) / 2);
+  add(`Punti ${names.A}`, [...a10.map(r => r.scored), ...b10.map(r => r.allowed)], (A.l10.scored + B.l10.allowed) / 2, { metric: 'points', scope: 'A', team: names.A });
+  add(`Punti ${names.B}`, [...b10.map(r => r.scored), ...a10.map(r => r.allowed)], (B.l10.scored + A.l10.allowed) / 2, { metric: 'points', scope: 'B', team: names.B });
   add('Punti totali partita', [...a10, ...b10].map(r => r.total),
-    (A.l10.scored + B.l10.allowed) / 2 + (B.l10.scored + A.l10.allowed) / 2);
+    (A.l10.scored + B.l10.allowed) / 2 + (B.l10.scored + A.l10.allowed) / 2, { metric: 'points', scope: 'T' });
   return out;
 }
 

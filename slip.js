@@ -1,0 +1,202 @@
+// Selezioni + Storico con verifica automatica degli esiti (calcio e NBA).
+// Tutto resta salvato su questo dispositivo (localStorage).
+import { compactFixture, FINISHED } from './analysis.js';
+import { compactStats, isFinished as nbaFinished } from './nba-analysis.js';
+
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt2 = v => Number(v).toFixed(2).replace('.', ',');
+
+export const store = {
+  get(k) { try { const o = JSON.parse(localStorage.getItem(k)); if (!o) return null; if (o.exp && o.exp < Date.now()) return null; return o.v; } catch { return null; } },
+  set(k, v, ttl) { try { localStorage.setItem(k, JSON.stringify({ v, exp: ttl ? Date.now() + ttl : 0 })); } catch { /* spazio pieno */ } },
+};
+
+// ---------- Chiamate al server (comuni) ----------
+export async function callApi(endpoint, path, params = {}) {
+  const qs = new URLSearchParams({ path, ...params });
+  const pass = store.get('fa-pass');
+  const r = await fetch(`/api/${endpoint}?` + qs, { headers: pass ? { 'x-app-pass': pass } : {} });
+  const q = r.headers.get('x-quota-remaining');
+  const qEl = $('#quota');
+  if (q && qEl) qEl.textContent = `Richieste ${endpoint === 'nba' ? 'NBA ' : ''}rimaste oggi: ${q}`;
+  let body;
+  try { body = await r.json(); } catch { throw new Error('Risposta non valida dal server.'); }
+  if (r.status === 401) { $('#pass-box')?.classList.remove('hidden'); throw new Error('Inserisci la password del sito.'); }
+  if (!r.ok) throw new Error(body.error || body.message || `Errore ${r.status}`);
+  const e = body.errors;
+  if (e && (Array.isArray(e) ? e.length : Object.keys(e).length)) throw new Error(Object.values(e).join(' '));
+  return body.response || [];
+}
+
+// ---------- Registro dei segnali mostrati ----------
+const REG = new Map();
+let onChange = () => {};
+export function register(key, sig, ctx) { REG.set(key, { sig, ctx }); }
+export const labelOf = s => s.type === 'player' ? `${s.player.name} — ${s.market} ${s.k}+` : `${s.label} — ${s.line}`;
+
+const SLIP = 'fa-basket', HIST = 'fa-history';
+const slip = () => (store.get(SLIP) || []).filter(x => x.spec);
+const hist = () => store.get(HIST) || [];
+export const inSlip = key => slip().some(x => x.key === key);
+
+export function toggle(key) {
+  let b = slip();
+  if (b.some(x => x.key === key)) b = b.filter(x => x.key !== key);
+  else {
+    const r = REG.get(key);
+    if (!r) return;
+    const { sig: s, ctx } = r;
+    b.push({
+      key, sport: ctx.sport, matchId: ctx.matchId, match: ctx.match, date: ctx.date, homeId: ctx.homeId, awayId: ctx.awayId,
+      text: labelOf(s), level: s.level, odds: s.odds,
+      spec: s.type === 'player' ? { type: 'player', pid: s.player.id, mkey: s.mkey, k: s.k }
+        : { type: 'team', metric: s.metric, scope: s.scope, dir: s.dir, k: s.k },
+    });
+  }
+  store.set(SLIP, b);
+  render(); onChange();
+}
+
+// ---------- Cassetto laterale ----------
+let tab = 'slip';
+export function initSlip(opts = {}) {
+  onChange = opts.onChange || onChange;
+  $('#basket-btn').onclick = () => { $('#basket').classList.toggle('hidden'); render(); };
+  render();
+}
+
+const pillCls = l => (l === 'Molto forte' ? 'mf' : l === 'Forte' ? 'f' : 'int');
+const STATUS = { attesa: ['⏳', 'In attesa', 'muted'], vinta: ['✅', 'Vinta', 'win'], persa: ['❌', 'Persa', 'loss'], annullata: ['➖', 'Annullata', 'muted'] };
+
+function render() {
+  const b = slip(), h = hist();
+  $('#basket-count').textContent = b.length;
+  const box = $('#basket');
+  box.innerHTML = `
+    <div class="drawer-head">
+      <div class="tabs"><button data-tab="slip" class="${tab === 'slip' ? 'on' : ''}">Selezioni (${b.length})</button><button data-tab="hist" class="${tab === 'hist' ? 'on' : ''}">Storico (${h.length})</button></div>
+      <button class="ghost small" id="basket-close">✕</button>
+    </div>
+    <div id="drawer-body">${tab === 'slip' ? slipHtml(b) : histHtml(h)}</div>`;
+  box.querySelector('#basket-close').onclick = () => box.classList.add('hidden');
+  box.querySelectorAll('[data-tab]').forEach(t => t.onclick = () => { tab = t.dataset.tab; render(); });
+  box.querySelectorAll('[data-del]').forEach(x => x.onclick = () => { store.set(SLIP, slip().filter(i => i.key !== x.dataset.del)); render(); onChange(); });
+  box.querySelectorAll('[data-hdel]').forEach(x => x.onclick = () => { store.set(HIST, hist().filter(i => i.id !== x.dataset.hdel)); render(); });
+  box.querySelector('#slip-save')?.addEventListener('click', saveToHistory);
+  box.querySelector('#slip-clear')?.addEventListener('click', () => { store.set(SLIP, []); render(); onChange(); });
+  box.querySelector('#hist-verify')?.addEventListener('click', verify);
+  box.querySelector('#hist-clear')?.addEventListener('click', () => { if (confirm('Cancellare tutto lo storico?')) { store.set(HIST, []); render(); } });
+}
+
+function itemHtml(x, extra) {
+  return `<div class="bitem"><div><div>${x.sport === 'nba' ? '🏀' : '⚽'} ${esc(x.text)} ${x.odds ? `<span class="odds">≈ ${fmt2(x.odds)}</span>` : ''}</div>
+    <div class="small muted">${esc(x.match)} · ${new Date(x.date).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}</div></div>
+    <div class="bside"><span class="pill ${pillCls(x.level)}">${esc(x.level)}</span>${extra}</div></div>`;
+}
+
+function slipHtml(b) {
+  if (!b.length) return '<p class="muted">Nessuna selezione. Aggiungile dalle schede con "+ Selezione".</p>';
+  return b.map(x => itemHtml(x, `<button class="ghost small" data-del="${esc(x.key)}">Rimuovi</button>`)).join('') + `
+    <div class="drawer-actions"><button id="slip-save">💾 Giocata: salva nello storico</button><button class="ghost" id="slip-clear">Svuota</button></div>
+    <p class="muted small">Quando giochi la schedina premi "Salva nello storico": dopo le partite il sito verificherà da solo se le selezioni sono riuscite.</p>`;
+}
+
+function saveToHistory() {
+  const b = slip();
+  if (!b.length) return;
+  const now = Date.now();
+  store.set(HIST, [...b.map((x, i) => ({ ...x, id: `${now}-${i}`, savedAt: now, status: 'attesa' })), ...hist()]);
+  store.set(SLIP, []);
+  tab = 'hist'; render(); onChange();
+}
+
+function statsHtml(h) {
+  const done = h.filter(x => x.status === 'vinta' || x.status === 'persa');
+  if (!done.length) return '<p class="muted small">Le statistiche compariranno dopo le prime selezioni verificate.</p>';
+  const rate = l => { const w = l.filter(x => x.status === 'vinta').length; return `${w}/${l.length} · <b>${Math.round(w / l.length * 100)}%</b>`; };
+  const by = (keyFn) => { const m = new Map(); for (const x of done) { const k = keyFn(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return [...m].sort((a, b) => b[1].length - a[1].length); };
+  const mk = x => x.spec.type === 'team' ? 'Mercati di squadra' : x.text.split(' — ')[1].replace(/ \d+\+$/, '');
+  return `<div class="hstats">
+    <div class="hrow big"><span>Totale</span><span>${rate(done)}</span></div>
+    ${by(x => x.level).map(([k, l]) => `<div class="hrow"><span class="pill ${pillCls(k)}">${esc(k)}</span><span>${rate(l)}</span></div>`).join('')}
+    <div class="hsep">Per mercato</div>
+    ${by(mk).map(([k, l]) => `<div class="hrow"><span>${esc(k)}</span><span>${rate(l)}</span></div>`).join('')}
+  </div>`;
+}
+
+function histHtml(h) {
+  if (!h.length) return '<p class="muted">Lo storico è vuoto. Dalla scheda "Selezioni" premi "Salva nello storico" quando giochi.</p>';
+  const pend = h.filter(x => x.status === 'attesa').length;
+  return statsHtml(h) + `
+    <div class="drawer-actions"><button id="hist-verify">🔄 Verifica esiti${pend ? ` (${pend})` : ''}</button><button class="ghost" id="hist-clear">Svuota storico</button></div>
+    <div id="verify-log" class="small muted"></div>
+    ${h.map(x => { const [ic, lb, cl] = STATUS[x.status] || STATUS.attesa; return itemHtml(x, `<span class="st ${cl}">${ic} ${lb}${x.actual != null ? ` · ${esc(x.actual)}` : ''}</span><button class="ghost small" data-hdel="${esc(x.id)}">✕</button>`); }).join('')}`;
+}
+
+// ---------- Verifica automatica ----------
+const judge = (v, spec, nba) => {
+  if (spec.type === 'player') return v >= spec.k;
+  if (spec.dir === 'over') return nba ? v > spec.k : v >= spec.k;
+  return nba ? v < spec.k : v <= spec.k;
+};
+
+async function verify() {
+  const log = $('#verify-log');
+  const all = hist();
+  const due = all.filter(x => x.status === 'attesa' && Date.now() > new Date(x.date).getTime() + (x.sport === 'nba' ? 3.5 : 2.3) * 3600e3);
+  if (!due.length) { log.textContent = 'Nessuna selezione da verificare: le partite in attesa non sono ancora finite.'; return; }
+  const groups = new Map();
+  for (const x of due) { const k = x.sport + ':' + x.matchId; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
+  let n = 0;
+  for (const [k, items] of groups) {
+    log.textContent = `Verifico ${++n}/${groups.size}: ${items[0].match}…`;
+    try {
+      if (items[0].sport === 'nba') await verifyNba(items); else await verifyFootball(items);
+    } catch (e) { log.textContent = `Errore su ${items[0].match}: ${e.message}`; }
+  }
+  const byId = new Map(due.map(x => [x.id, x]));
+  store.set(HIST, all.map(x => byId.get(x.id) || x));
+  render();
+  const l2 = $('#verify-log'); if (l2) l2.textContent = 'Verifica completata.';
+}
+
+async function verifyFootball(items) {
+  const [f] = await callApi('football', 'fixtures', { id: items[0].matchId });
+  if (!f || !FINISHED.has(f.fixture.status.short)) return;
+  const c = compactFixture(f);
+  const players = Object.values(c.players).flat();
+  for (const x of items) {
+    const s = x.spec;
+    if (s.type === 'player') {
+      const p = players.find(p => p.id === s.pid);
+      if (!p || !p.min) { x.status = 'annullata'; x.actual = 'non ha giocato'; continue; }
+      x.actual = p[s.mkey]; x.status = judge(p[s.mkey], s) ? 'vinta' : 'persa';
+    } else {
+      const h = c.teams[x.homeId], a = c.teams[x.awayId];
+      if (!h || !a) { x.status = 'annullata'; x.actual = 'dati mancanti'; continue; }
+      const v = s.scope === 'A' ? h[s.metric] : s.scope === 'B' ? a[s.metric] : (h[s.metric] || 0) + (a[s.metric] || 0);
+      x.actual = v; x.status = judge(v, s) ? 'vinta' : 'persa';
+    }
+  }
+}
+
+async function verifyNba(items) {
+  const [g] = await callApi('nba', 'games', { id: items[0].matchId });
+  if (!g || !nbaFinished(g)) return;
+  const needPlayers = items.some(x => x.spec.type === 'player');
+  const rows = needPlayers ? compactStats(await callApi('nba', 'players/statistics', { game: items[0].matchId })) : [];
+  for (const x of items) {
+    const s = x.spec;
+    if (s.type === 'player') {
+      const p = rows.find(r => r.pid === s.pid);
+      if (!p || !p.min) { x.status = 'annullata'; x.actual = 'non ha giocato'; continue; }
+      const v = s.mkey === 'pra' ? p.points + p.reb + p.ast : p[s.mkey];
+      x.actual = v; x.status = judge(v, s, true) ? 'vinta' : 'persa';
+    } else {
+      const h = Number(g.scores?.home?.points) || 0, a = Number(g.scores?.visitors?.points) || 0;
+      const v = s.scope === 'A' ? h : s.scope === 'B' ? a : h + a;
+      x.actual = v; x.status = judge(v, s, true) ? 'vinta' : 'persa';
+    }
+  }
+}

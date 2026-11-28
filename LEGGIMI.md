@@ -39,3 +39,12 @@ Il sito non conosce infortuni e riposi: controlla sempre l'injury report.
 Ogni segnale mostra una **quota stimata (≈)** calcolata dai dati: frequenza osservata + modello statistico sulla media, meno il margine tipico del bookmaker (~7%).
 Le giocate sotto la **quota minima** (default 1,20, modificabile in alto nell'analisi) sono nascoste e la soglia sale da sola (es. da 1+ tiro a 2+ tiri).
 È una stima: la quota reale va sempre controllata sul bookmaker.
+
+## Versione 5
+- **📋 Aggiorna con le ufficiali** (calcio): circa 1 ora prima della partita ricalcola i segnali solo sui titolari confermati.
+- **Storico**: nel pannello Selezioni premi "Salva nello storico" quando giochi; poi "Verifica esiti" controlla da solo i risultati e mostra le percentuali per livello e mercato. Lo storico resta su questo dispositivo.
+- **Arbitro** (calcio): media falli dell'arbitro nella competizione; sulle schede dei falli compare "Arbitro ▲/▼".
+- **⚡ Scanner**: classifica unica dei segnali di un campionato (calcio) o di tutta la notte (NBA).
+- **⭐ Preferiti**: tocca la stella accanto a un campionato.
+- **Dettaglio giocatore**: tocca il nome per vedere le ultime 10 partite una per una.
+- **App**: da Safari → Condividi → "Aggiungi alla schermata Home".

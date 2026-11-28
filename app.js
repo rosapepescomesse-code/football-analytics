@@ -1,47 +1,42 @@
 import { analyzeMatch, compactFixture, FINISHED, TEAM_METRICS, sigKey, PLAYER_MARKETS } from './analysis.js';
-import { limit, resetExpanded, getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip } from './ui.js';
+import { limit, resetExpanded, getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip, openModal, gamesTable } from './ui.js';
+import { store, callApi, register, inSlip, toggle, initSlip, labelOf } from './slip.js';
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const safeUrl = u => (typeof u === 'string' && u.startsWith('https://') ? esc(u) : '');
 const fmt = v => String(v).replace('.', ',');
+const api = (path, params) => callApi('football', path, params);
+const rome = (d, o) => new Date(d).toLocaleString('it-IT', { timeZone: 'Europe/Rome', ...o });
 
-// ---------- Archivio locale (cache e selezioni) ----------
-const store = {
-  get(k) { try { const o = JSON.parse(localStorage.getItem(k)); if (!o) return null; if (o.exp && o.exp < Date.now()) return null; return o.v; } catch { return null; } },
-  set(k, v, ttlMs) { try { localStorage.setItem(k, JSON.stringify({ v, exp: ttlMs ? Date.now() + ttlMs : 0 })); } catch { /* spazio pieno */ } },
-};
-
-// ---------- Chiamate al server ----------
-async function api(path, params = {}) {
-  const qs = new URLSearchParams({ path, ...params });
-  const pass = store.get('fa-pass');
-  const r = await fetch('/api/football?' + qs, { headers: pass ? { 'x-app-pass': pass } : {} });
-  const q = r.headers.get('x-quota-remaining');
-  if (q) $('#quota').textContent = `Richieste rimaste oggi: ${q}`;
-  let body;
-  try { body = await r.json(); } catch { throw new Error('Risposta non valida dal server.'); }
-  if (r.status === 401) { $('#pass-box').classList.remove('hidden'); throw new Error('Inserisci la password del sito.'); }
-  if (!r.ok) throw new Error(body.error || body.message || `Errore ${r.status}`);
-  const e = body.errors;
-  if (e && (Array.isArray(e) ? e.length : Object.keys(e).length)) throw new Error(Object.values(e).join(' '));
-  return body.response || [];
+// ---------- Campionati preferiti ----------
+const favs = () => new Set(store.get('fa-favs') || []);
+function toggleFav(id) {
+  const f = favs();
+  f.has(id) ? f.delete(id) : f.add(id);
+  store.set('fa-favs', [...f]);
+  renderDay();
 }
 
 // ---------- Scelta partita ----------
 let dayFixtures = [];
 
+const slimFixture = f => ({
+  fixture: { id: f.fixture.id, date: f.fixture.date, referee: f.fixture.referee || null, status: { short: f.fixture.status.short } },
+  league: { id: f.league.id, name: f.league.name, country: f.league.country, season: f.league.season, logo: f.league.logo, round: f.league.round },
+  teams: { home: { id: f.teams.home.id, name: f.teams.home.name, logo: f.teams.home.logo }, away: { id: f.teams.away.id, name: f.teams.away.name, logo: f.teams.away.logo } },
+});
+
 async function loadDay() {
   const date = $('#date').value;
   const box = $('#fixtures');
-  box.innerHTML = '<div class="loader">Carico le partite…</div>';
+  box.innerHTML = '<div class="loader">&gt; carico le partite…</div>';
   try {
-    const key = 'fa-day-' + date;
+    const key = 'fa-day2-' + date;
     dayFixtures = store.get(key);
     if (!dayFixtures) {
-      dayFixtures = await api('fixtures', { date, timezone: 'Europe/Rome' });
-      store.set(key, dayFixtures.map(slimFixture), 30 * 60e3);
-      dayFixtures = dayFixtures.map(slimFixture);
+      dayFixtures = (await api('fixtures', { date, timezone: 'Europe/Rome' })).map(slimFixture);
+      store.set(key, dayFixtures, 30 * 60e3);
     }
     renderDay();
   } catch (e) {
@@ -49,32 +44,31 @@ async function loadDay() {
   }
 }
 
-const slimFixture = f => ({
-  fixture: { id: f.fixture.id, date: f.fixture.date, status: { short: f.fixture.status.short } },
-  league: { id: f.league.id, name: f.league.name, country: f.league.country, season: f.league.season, logo: f.league.logo, round: f.league.round },
-  teams: { home: { id: f.teams.home.id, name: f.teams.home.name, logo: f.teams.home.logo }, away: { id: f.teams.away.id, name: f.teams.away.name, logo: f.teams.away.logo } },
-});
+function leagueGroups(list) {
+  const F = favs(), groups = new Map();
+  for (const f of list) {
+    if (!groups.has(f.league.id)) groups.set(f.league.id, { league: f.league, fav: F.has(f.league.id), list: [] });
+    groups.get(f.league.id).list.push(f);
+  }
+  return [...groups.values()].sort((a, b) => b.fav - a.fav);
+}
 
 function renderDay() {
   const q = $('#search').value.trim().toLowerCase();
-  const list = dayFixtures.filter(f => !q ||
-    [f.teams.home.name, f.teams.away.name, f.league.name, f.league.country].some(s => (s || '').toLowerCase().includes(q)));
+  const onlyFav = $('#only-favs').checked, F = favs();
+  const list = dayFixtures.filter(f => (!onlyFav || F.has(f.league.id)) && (!q ||
+    [f.teams.home.name, f.teams.away.name, f.league.name, f.league.country].some(s => (s || '').toLowerCase().includes(q))));
   const box = $('#fixtures');
-  if (!list.length) { box.innerHTML = `<p class="muted">${dayFixtures.length ? 'Nessuna partita trovata.' : 'Nessuna partita in questa data.'}</p>`; return; }
-  const groups = new Map();
-  for (const f of list.slice(0, 300)) {
-    const k = `${f.league.country} · ${f.league.name}`;
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(f);
-  }
-  box.innerHTML = [...groups].map(([g, fs]) => `
-    <div class="league-h">${esc(g)}</div>
-    ${fs.map(f => `
+  if (!list.length) { box.innerHTML = `<p class="muted">${onlyFav && !F.size ? 'Non hai ancora campionati preferiti: tocca la ☆ accanto a un campionato.' : dayFixtures.length ? 'Nessuna partita trovata.' : 'Nessuna partita in questa data.'}</p>`; return; }
+  box.innerHTML = leagueGroups(list.slice(0, 400)).map(g => `
+    <div class="league-h"><button class="star ${g.fav ? 'on' : ''}" data-fav="${g.league.id}" title="Preferito">${g.fav ? '★' : '☆'}</button>${esc(g.league.country)} · ${esc(g.league.name)}</div>
+    ${g.list.map(f => `
       <div class="fx" data-id="${f.fixture.id}">
-        <span class="time">${new Date(f.fixture.date).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' })}</span>
+        <span class="time">${rome(f.fixture.date, { hour: '2-digit', minute: '2-digit' })}</span>
         <span class="teams"><img src="${safeUrl(f.teams.home.logo)}" alt="">${esc(f.teams.home.name)} <span class="muted">–</span>
         <img src="${safeUrl(f.teams.away.logo)}" alt="">${esc(f.teams.away.name)}</span>
       </div>`).join('')}`).join('');
+  box.querySelectorAll('[data-fav]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); toggleFav(Number(b.dataset.fav)); }));
   box.querySelectorAll('.fx').forEach(el => el.addEventListener('click', () => {
     const f = dayFixtures.find(x => String(x.fixture.id) === el.dataset.id);
     if (f) study(f);
@@ -101,7 +95,7 @@ async function lastFinished(teamId, fx, sameComp) {
   return list.sort((a, b) => new Date(b.fixture.date) - new Date(a.fixture.date)).slice(0, 10);
 }
 
-async function fixtureDetails(metas, progress) {
+async function fixtureDetails(metas, progress = () => {}) {
   const out = new Map(), missing = [];
   for (const m of metas) {
     const c = store.get('fa-fx-' + m.fixture.id);
@@ -110,12 +104,10 @@ async function fixtureDetails(metas, progress) {
   const save = full => { const c = compactFixture(full); out.set(c.id, c); store.set('fa-fx-' + c.id, c, 30 * 86400e3); };
   for (let i = 0; i < missing.length; i += 20) {
     const chunk = missing.slice(i, i + 20);
-    progress(`Scarico statistiche di ${missing.length} partite…`);
+    progress(`scarico statistiche di ${missing.length} partite…`);
     try {
-      const full = await api('fixtures', { ids: chunk.map(m => m.fixture.id).join('-') });
-      full.forEach(save);
+      (await api('fixtures', { ids: chunk.map(m => m.fixture.id).join('-') })).forEach(save);
     } catch (e) {
-      // Piano senza "ids": una richiesta per statistiche e una per giocatori
       if (!confirm(`Il tuo piano non consente il download in blocco (${e.message}).\nProcedo con ${chunk.length * 2} richieste separate?`)) throw e;
       for (const m of chunk) {
         const [statistics, players] = await Promise.all([
@@ -129,33 +121,73 @@ async function fixtureDetails(metas, progress) {
   return metas.map(m => out.get(m.fixture.id)).filter(Boolean);
 }
 
+async function loadMatchData(fx, progress, sameComp) {
+  const [hm, am] = await Promise.all([lastFinished(fx.teams.home.id, fx, sameComp), lastFinished(fx.teams.away.id, fx, sameComp)]);
+  const uniq = [...new Map([...hm, ...am].map(m => [m.fixture.id, m])).values()];
+  const byId = new Map((await fixtureDetails(uniq, progress)).map(d => [d.id, d]));
+  return {
+    fixture: fx,
+    homeFixtures: hm.map(m => byId.get(m.fixture.id)).filter(Boolean),
+    awayFixtures: am.map(m => byId.get(m.fixture.id)).filter(Boolean),
+  };
+}
+
+// ---------- Arbitro ----------
+// "Daniele Doveri, Italy" e "D. Doveri, Italy" → "d doveri"
+const refKey = n => { const t = (n || '').split(',')[0].trim().toLowerCase().replace(/\./g, '').split(/\s+/).filter(Boolean); return t.length ? `${t[0][0]} ${t[t.length - 1]}` : ''; };
+const refName = n => (n || '').split(',')[0].trim();
+async function refereeInfo(fx, res) {
+  const name = fx.fixture.referee;
+  if (!name) return { status: 'none' };
+  const key = `fa-league-${fx.league.id}-${fx.league.season}`;
+  let list = store.get(key);
+  if (!list) {
+    list = (await api('fixtures', { league: fx.league.id, season: fx.league.season, timezone: 'Europe/Rome' })).map(slimFixture);
+    store.set(key, list, 6 * 3600e3);
+  }
+  const before = new Date(fx.fixture.date).getTime();
+  const prev = list.filter(f => FINISHED.has(f.fixture.status.short) && new Date(f.fixture.date).getTime() < before && refKey(f.fixture.referee) === refKey(name))
+    .sort((a, b) => new Date(b.fixture.date) - new Date(a.fixture.date)).slice(0, 10);
+  if (prev.length < 3) return { status: 'few', name: refName(name), n: prev.length };
+  const totals = (await fixtureDetails(prev)).map(c => Object.values(c.teams).reduce((s, t) => s + (t.fouls || 0), 0)).filter(v => v > 0);
+  if (totals.length < 3) return { status: 'few', name: refName(name), n: totals.length };
+  const avg = totals.reduce((s, v) => s + v, 0) / totals.length;
+  const base = (res.A.l10.made.fouls + res.A.l10.conc.fouls + res.B.l10.made.fouls + res.B.l10.conc.fouls) / 2;
+  const q = base ? avg / base : 1;
+  return { status: 'ok', name: refName(name), n: totals.length, avg: Math.round(avg * 10) / 10, base: Math.round(base * 10) / 10, grade: q >= 1.08 ? 'alto' : q <= 0.92 ? 'basso' : 'medio', pct: Math.round((q - 1) * 100) };
+}
+
+function refChip(s) {
+  const ref = current?.ref;
+  if (!ref || ref.status !== 'ok' || ref.grade === 'medio') return '';
+  const isFouls = s.type === 'player' ? (s.mkey === 'foulsC' || s.mkey === 'foulsD') : s.metric === 'fouls';
+  if (!isFouls) return '';
+  const wantsMore = s.type === 'player' || s.dir === 'over';
+  const good = (ref.grade === 'alto') === wantsMore;
+  return `<span class="refchip ${good ? 'good' : 'bad'}" title="Arbitro ${esc(ref.name)}: ${fmt(ref.avg)} falli a partita">🟨 Arbitro ${good ? '▲ favorevole' : '▼ sfavorevole'}</span>`;
+}
+
 // ---------- Studio ----------
 let current = null;
 
 async function study(fx) {
   resetExpanded();
-  $('#picker').classList.add('hidden');
+  showView('analysis');
   const view = $('#analysis');
-  view.classList.remove('hidden');
   const term = terminal(view, `analisi · ${fx.teams.home.name} vs ${fx.teams.away.name}`);
-  const progress = msg => term.log(msg);
-  progress(`collegamento ad API-Football…`);
-  progress(`cerco le ultime partite di ${fx.teams.home.name} e ${fx.teams.away.name}…`);
   try {
+    term.log('collegamento ad API-Football…');
+    term.log(`cerco le ultime partite di ${fx.teams.home.name} e ${fx.teams.away.name}…`);
     const sameComp = $('#same-comp').checked;
-    const [hm, am] = await Promise.all([
-      lastFinished(fx.teams.home.id, fx, sameComp),
-      lastFinished(fx.teams.away.id, fx, sameComp),
-    ]);
-    const uniq = [...new Map([...hm, ...am].map(m => [m.fixture.id, m])).values()];
-    const details = await fixtureDetails(uniq, progress);
-    const byId = new Map(details.map(d => [d.id, d]));
-    const homeFixtures = hm.map(m => byId.get(m.fixture.id)).filter(Boolean);
-    const awayFixtures = am.map(m => byId.get(m.fixture.id)).filter(Boolean);
-    progress(`calcolo indici incrociati, frequenze e quote stimate…`);
-    current = { fx, data: { fixture: fx, homeFixtures, awayFixtures }, sameComp };
+    const data = await loadMatchData(fx, m => term.log(m), sameComp);
+    term.log('calcolo indici incrociati, frequenze e quote stimate…');
+    current = { fx, data, sameComp, lineup: null };
     recompute();
-    await new Promise(r => setTimeout(r, 350));
+    if (fx.fixture.referee) {
+      term.log(`analizzo l'arbitro ${fx.fixture.referee.split(',')[0]}…`);
+      try { current.ref = await refereeInfo(fx, current.res); } catch { current.ref = { status: 'error' }; }
+    } else current.ref = { status: 'none' };
+    await new Promise(r => setTimeout(r, 300));
     renderAnalysis();
     history.pushState({ a: 1 }, '');
   } catch (e) {
@@ -164,16 +196,45 @@ async function study(fx) {
   }
 }
 
-function recompute() { current.res = analyzeMatch({ ...current.data, minOdds: getSettings().minOdds }); }
+function recompute() { current.res = analyzeMatch({ ...current.data, minOdds: getSettings().minOdds, lineup: current.lineup }); }
+
+async function applyLineups() {
+  const btn = $('#lineup-btn');
+  btn.disabled = true; btn.textContent = '⏳ Cerco le formazioni…';
+  try {
+    const l = await api('fixtures/lineups', { fixture: current.fx.fixture.id });
+    const ids = l.flatMap(t => (t.startXI || []).map(x => x.player?.id)).filter(Boolean);
+    if (ids.length < 20) {
+      current.lineupMsg = 'Formazioni ufficiali non ancora disponibili: di solito escono circa 1 ora prima del calcio d\'inizio. Riprova più tardi.';
+    } else {
+      current.lineup = new Set(ids);
+      current.lineupMsg = null;
+      resetExpanded();
+      recompute();
+    }
+  } catch (e) { current.lineupMsg = 'Errore: ' + e.message; }
+  renderAnalysis();
+}
 
 const pillClass = l => (l === 'Molto forte' ? 'mf' : l === 'Forte' ? 'f' : 'int');
 const pill = l => `<span class="pill ${pillClass(l)}">${esc(l)}</span>`;
+const roleName = p => ({ D: 'Difensore', M: 'Centrocampista', F: 'Attaccante', G: 'Portiere' }[p] || 'Ruolo n.d.');
+const ctxOf = fx => ({ sport: 'calcio', matchId: fx.fixture.id, match: `${fx.teams.home.name} – ${fx.teams.away.name}`, date: fx.fixture.date, homeId: fx.teams.home.id, awayId: fx.teams.away.id });
+const keyOf = (fx, s) => `${fx.fixture.id}|${sigKey(s)}`;
 
-function sigCard(s, i = 0) {
+function addBtn(key) {
+  const on = inSlip(key);
+  return `<button class="small ${on ? 'ghost' : ''}" data-add="${esc(key)}">${on ? '✓ Aggiunta' : '+ Selezione'}</button>`;
+}
+
+function sigCard(s, i = 0, fx = current.fx, tag = '') {
+  const key = keyOf(fx, s);
+  register(key, s, ctxOf(fx));
+  const head = tag ? `<div class="mtag">${esc(tag)}</div>` : '';
   if (s.type === 'team') return `
-    <div class="sig" style="--i:${i}">
+    <div class="sig" style="--i:${i}">${head}
       <div class="sig-head"><div class="who"><b>${esc(s.label)}</b><span class="muted small">Mercato di squadra</span></div>${pill(s.level)}</div>
-      <div class="line">${esc(s.line)} ${oddsChip(s.odds)}</div>
+      <div class="line">${esc(s.line)} ${oddsChip(s.odds)} ${refChip(s)}</div>
       ${bars(s.series)}
       <div class="boxes">
         <div class="box"><div class="v">${s.hits}/${s.n}</div><div class="l">Campioni</div></div>
@@ -181,16 +242,16 @@ function sigCard(s, i = 0) {
         <div class="box"><div class="v opp-${s.opp}">${esc(s.opp)}</div><div class="l">Incrocio</div></div>
         <div class="box"><div class="v">${Math.round(s.r * 100)}%</div><div class="l">Frequenza</div></div>
       </div>
-      <div class="sig-foot"><span class="small muted">${esc(s.text)}</span>${addBtn(s)}</div>
+      <div class="sig-foot"><span class="small muted">${esc(s.text)}</span>${addBtn(key)}</div>
     </div>`;
   return `
-    <div class="sig" style="--i:${i}">
-      <div class="sig-head">
+    <div class="sig" style="--i:${i}">${head}
+      <div class="sig-head clickable" data-detail="${esc(key)}" title="Tocca per le ultime 10 partite">
         <img class="ph" src="${safeUrl(s.player.photo)}" alt="" loading="lazy">
-        <div class="who"><b>${esc(s.player.name)}</b><span class="muted small">${esc(s.team)} · ${esc(roleName(s.player.pos))}</span></div>
+        <div class="who"><b>${esc(s.player.name)} <span class="info">ⓘ</span></b><span class="muted small">${esc(s.team)} · ${esc(roleName(s.player.pos))}</span></div>
         ${pill(s.level)}
       </div>
-      <div class="line">${esc(s.market)} ${s.k}+ ${oddsChip(s.odds)}</div>
+      <div class="line">${esc(s.market)} ${s.k}+ ${oddsChip(s.odds)} ${refChip(s)}</div>
       ${bars(s.series, s.k)}
       <div class="boxes">
         <div class="box"><div class="v">${s.hits}/${s.n}</div><div class="l">Ultime ${s.n}</div></div>
@@ -199,15 +260,24 @@ function sigCard(s, i = 0) {
         <div class="box"><div class="v opp-${s.opp}">${num(s.oppValue)}</div><div class="l">Avversario</div></div>
       </div>
       <div class="small">${esc(s.text)}</div>
-      <div class="sig-foot"><span class="small muted">Titolarità: <b>${esc(s.tit.label)}</b> (${s.tit.s5}/${s.tit.last5} ultime)</span>${addBtn(s)}</div>
+      <div class="sig-foot"><span class="small muted">Titolarità: <b>${esc(s.tit.label)}</b>${s.tit.official ? '' : ` (${s.tit.s5}/${s.tit.last5} ultime)`}</span>${addBtn(key)}</div>
     </div>`;
 }
-const roleName = p => ({ D: 'Difensore', M: 'Centrocampista', F: 'Attaccante', G: 'Portiere' }[p] || 'Ruolo n.d.');
 
-function addBtn(s) {
-  const k = sigKey(s);
-  const inB = basket().some(b => b.key === k);
-  return `<button class="small ${inB ? 'ghost' : ''}" data-add="${esc(k)}">${inB ? '✓ Aggiunta' : '+ Selezione'}</button>`;
+const DETAIL_COLS = [['shots', 'Tiri'], ['sot', 'In porta'], ['foulsC', 'Falli c.'], ['foulsD', 'Falli s.'], ['offsides', 'Fuorig.']];
+const SIG_MAP = new Map();
+
+function bindCards(root, rerender) {
+  root.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => toggle(b.dataset.add)));
+  root.querySelectorAll('[data-detail]').forEach(el => el.addEventListener('click', () => {
+    const s = SIG_MAP.get(el.dataset.detail);
+    if (!s) return;
+    openModal(`<div class="sig-head"><img class="ph" src="${safeUrl(s.player.photo)}" alt=""><div class="who"><b>${esc(s.player.name)}</b>
+      <span class="muted small">${esc(s.team)} · ${esc(roleName(s.player.pos))} · media ${s.avgMin}'</span></div>${pill(s.level)}</div>
+      <h3 class="section-title">Ultime ${s.games.length} da titolare</h3>${gamesTable(s.games, DETAIL_COLS, s.mkey, s.k)}`);
+  }));
+  bindControls(root, { onOdds: () => rerender(true), onFilter: () => rerender(false) });
+  countUp(root);
 }
 
 function teamTable(res) {
@@ -225,28 +295,44 @@ function teamTable(res) {
     <p class="small muted">Indice incrociato = (fatti dalla squadra + concessi dall'avversaria) / 2. Per i falli "concessi" = falli subiti; per i fuorigioco = fuorigioco provocati. Evidenzia incroci, non è una probabilità.</p></div>`;
 }
 
-function renderAnalysis() {
+function refereeCard(ref) {
+  if (!ref || ref.status === 'none') return '<div class="refbox muted">🟨 Arbitro non ancora designato o non disponibile.</div>';
+  if (ref.status === 'error') return '<div class="refbox muted">🟨 Dati arbitro non disponibili.</div>';
+  if (ref.status === 'few') return `<div class="refbox">🟨 Arbitro <b>${esc(ref.name)}</b> · troppe poche partite in questa competizione (${ref.n}) per giudicarlo.</div>`;
+  const txt = ref.grade === 'alto' ? `fischia più della media di queste squadre (+${ref.pct}%): favorevole agli over falli`
+    : ref.grade === 'basso' ? `fischia meno della media di queste squadre (${ref.pct}%): sfavorevole agli over falli`
+      : 'nella media: nessun effetto rilevante sui falli';
+  return `<div class="refbox ${ref.grade}">🟨 Arbitro <b>${esc(ref.name)}</b> · <b>${fmt(ref.avg)}</b> falli a partita nelle ultime ${ref.n} (squadre: ${fmt(ref.base)}) → ${txt}.</div>`;
+}
+
+function renderAnalysis(recalc) {
+  if (recalc) recompute();
   const { fx, res, sameComp } = current;
   const view = $('#analysis');
-  const when = new Date(fx.fixture.date).toLocaleString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' });
+  const when = rome(fx.fixture.date, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  for (const s of [...res.main, ...res.aggressive, ...res.uncertain]) SIG_MAP.set(keyOf(fx, s), s);
   const section = (title, items, empty, note = '') => `
     <h3 class="section-title">${title}</h3>${note}
     ${(items = applyFilters(items)).length ? (({ shown, more }) => `<div class="grid">${shown.map((x, i) => sigCard(x, i)).join('')}</div>${more}`)(limit(title, items)) : `<p class="muted">${empty}</p>`}`;
 
   view.innerHTML = `
-    <button class="ghost" id="back">← Partite</button>
+    <div class="topactions"><button class="ghost" id="back">← Partite</button>
+      <button id="lineup-btn" class="${current.lineup ? 'ghost' : ''}">${current.lineup ? '✓ Formazioni ufficiali applicate · aggiorna' : '📋 Aggiorna con le ufficiali'}</button></div>
     <div class="card" style="margin-top:12px">
       <div class="match-head">
         <div><img src="${safeUrl(fx.teams.home.logo)}" alt=""><div>${esc(fx.teams.home.name)}</div></div>
-        <div><h2>vs</h2><div class="muted small">${esc(fx.league.name)} · ${esc(when)}</div>
+        <div><h2>VS</h2><div class="muted small">${esc(fx.league.name)} · ${esc(when)}</div>
           <div class="muted small">Campione: ultime ${res.A.recs.length} + ${res.B.recs.length} partite ${sameComp ? '(stessa competizione)' : '(tutte le competizioni)'}</div></div>
         <div><img src="${safeUrl(fx.teams.away.logo)}" alt=""><div>${esc(fx.teams.away.name)}</div></div>
       </div>
     </div>
+    ${current.lineupMsg ? `<div class="warn">${esc(current.lineupMsg)}</div>` : ''}
+    ${current.lineup ? '<div class="okbox">✓ Formazioni ufficiali applicate: i segnali sono ricalcolati solo sui titolari confermati.</div>' : ''}
     ${controlsHtml([...Object.values(PLAYER_MARKETS).map(m => m.label), 'Squadra'])}
-    <p class="small muted">Quota stimata dai dati (≈): le giocate sotto la quota minima sono nascoste e la soglia sale da sola. Non è la quota reale del bookmaker.</p>
+    <p class="small muted">Quota stimata dai dati (≈): le giocate sotto la quota minima sono nascoste e la soglia sale da sola. Non è la quota reale del bookmaker. Tocca il nome di un giocatore per vedere le sue ultime 10.</p>
     ${res.warnings.map(w => `<div class="warn">⚠ ${esc(w)} Livelli da prendere con più cautela.</div>`).join('')}
-    <div class="warn">Titolarità stimata dalla continuità nelle ultime 5 gare: non tiene conto di infortuni, squalifiche o turnover annunciati. Controlla le probabili formazioni e poi le ufficiali.</div>
+    ${current.lineup ? '' : '<div class="warn">Titolarità stimata dalla continuità nelle ultime 5 gare. Circa 1 ora prima della partita premi "Aggiorna con le ufficiali".</div>'}
+    ${refereeCard(current.ref)}
 
     <h3 class="section-title">📊 Squadre e indici incrociati</h3>
     ${teamTable(res)}
@@ -262,7 +348,7 @@ function renderAnalysis() {
     ${res.duels.length ? `<div class="grid">${res.duels.map(d => `
       <div class="sig"><div class="duel">
         <div><b>${esc(d.a.name)}</b><div class="small muted">${esc(d.aTeam)} · subisce ${fmt(d.a.avg.foulsD)} falli</div></div>
-        <span class="vs">vs</span>
+        <span class="vs">VS</span>
         <div><b>${esc(d.d.name)}</b><div class="small muted">${esc(d.dTeam)} · commette ${fmt(d.d.avg.foulsC)} falli</div></div>
       </div><div class="small muted">Incrocio potenziale: verifica che giochino davvero nella stessa zona di campo.</div></div>`).join('')}</div>`
       : '<p class="muted">Nessun incrocio di falli rilevante.</p>'}
@@ -270,8 +356,8 @@ function renderAnalysis() {
     <h3 class="section-title">🔗 C · Abbinamenti possibili</h3>
     ${res.combos.length ? `<div class="grid">${res.combos.map((c, i) => `
       <div class="sig combo"><b>Doppia ${i + 1}</b>
-        <div>• ${esc(label(c.a))} ${oddsChip(c.a.odds)} ${pill(c.a.level)}</div>
-        <div>• ${esc(label(c.b))} ${oddsChip(c.b.odds)} ${pill(c.b.level)}</div>
+        <div>• ${esc(labelOf(c.a))} ${oddsChip(c.a.odds)} ${pill(c.a.level)}</div>
+        <div>• ${esc(labelOf(c.b))} ${oddsChip(c.b.odds)} ${pill(c.b.level)}</div>
         ${c.notes.map(n => `<div class="small" style="color:var(--int)">⚠ ${esc(n)}</div>`).join('')}
       </div>`).join('')}</div>
       <p class="small muted">Due selezioni affidabili non rendono automaticamente la doppia più sicura di una singola. Per combinare partite diverse usa il pulsante "+ Selezione".</p>`
@@ -280,53 +366,95 @@ function renderAnalysis() {
     <div class="disclaimer">Dati: API-Football. Frequenze storiche (es. 8/10) non sono probabilità reali dell'80%. Le etichette indicano fiducia statistica, non convenienza economica. Le quote le controlli tu.</div>`;
 
   $('#back').onclick = goHome;
-  view.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => toggleBasket(b.dataset.add)));
-  bindControls(view, { onOdds: () => { recompute(); renderAnalysis(); }, onFilter: renderAnalysis });
-  countUp(view);
+  $('#lineup-btn').onclick = applyLineups;
+  bindCards(view, r => renderAnalysis(r));
 }
 
-const label = s => s.type === 'player' ? `${s.player.name} — ${s.market} ${s.k}+` : `${s.label} — ${s.line}`;
+// ---------- Scanner di giornata ----------
+let scan = null;
 
-// ---------- Selezioni (schedina personale) ----------
-const basket = () => store.get('fa-basket') || [];
-function toggleBasket(key) {
-  const all = [...current.res.main, ...current.res.aggressive, ...current.res.team, ...current.res.uncertain];
-  const s = all.find(x => sigKey(x) === key);
-  let b = basket();
-  if (b.some(x => x.key === key)) b = b.filter(x => x.key !== key);
-  else if (s) b.push({ key, text: label(s), level: s.level, match: `${current.fx.teams.home.name} – ${current.fx.teams.away.name}` });
-  store.set('fa-basket', b);
-  renderBasket();
-  renderAnalysis();
-}
-function renderBasket() {
-  const b = basket();
-  $('#basket-count').textContent = b.length;
-  $('#basket-list').innerHTML = b.length ? b.map(x => `
-    <div class="bitem"><div><div>${esc(x.text)}</div><div class="small muted">${esc(x.match)}</div></div>
-    <div>${pill(x.level)}<br><button class="ghost small" data-del="${esc(x.key)}">Rimuovi</button></div></div>`).join('')
-    : '<p class="muted">Nessuna selezione. Aggiungile dalle schede.</p>';
-  $('#basket-list').querySelectorAll('[data-del]').forEach(btn => btn.onclick = () => {
-    store.set('fa-basket', basket().filter(x => x.key !== btn.dataset.del));
-    renderBasket(); if (current && !$('#analysis').classList.contains('hidden')) renderAnalysis();
-  });
+function openScanner() {
+  showView('scanner');
+  const groups = leagueGroups(dayFixtures);
+  const view = $('#scanner');
+  if (!groups.length) { view.innerHTML = '<button class="ghost" id="back2">← Partite</button><p class="muted">Nessuna partita in questa data.</p>'; $('#back2').onclick = goHome; return; }
+  view.innerHTML = `
+    <button class="ghost" id="back2">← Partite</button>
+    <div class="card hero" style="margin:12px auto 0">
+      <h1>Scanner giornata</h1>
+      <p class="muted">Studia tutte le partite di un campionato del ${esc(rome($('#date').value + 'T12:00:00', { day: 'numeric', month: 'long' }))} e crea un'unica classifica dei segnali migliori.</p>
+      <div class="row"><select id="scan-league">${groups.map(g => `<option value="${g.league.id}">${g.fav ? '★ ' : ''}${esc(g.league.country)} · ${esc(g.league.name)} (${g.list.length})</option>`).join('')}</select>
+      <button id="scan-go">⚡ Avvia</button></div>
+      <p class="small muted">Ogni partita usa circa 3-4 richieste (meno se l'hai già studiata). Massimo 15 partite per scansione.</p>
+    </div>
+    <div id="scan-out"></div>`;
+  $('#back2').onclick = goHome;
+  $('#scan-go').onclick = () => runScanner(Number($('#scan-league').value));
 }
 
-function goHome() {
-  $('#analysis').classList.add('hidden');
-  $('#picker').classList.remove('hidden');
+async function runScanner(leagueId) {
+  resetExpanded();
+  const fxs = dayFixtures.filter(f => f.league.id === leagueId && !FINISHED.has(f.fixture.status.short)).slice(0, 15);
+  const out = $('#scan-out');
+  const term = terminal(out, `scanner · ${fxs[0]?.league.name || ''}`);
+  if (!fxs.length) { out.innerHTML = '<p class="muted">Nessuna partita ancora da giocare in questo campionato.</p>'; return; }
+  const items = [];
+  const sameComp = $('#same-comp').checked;
+  for (const [i, fx] of fxs.entries()) {
+    term.log(`[${i + 1}/${fxs.length}] ${fx.teams.home.name} – ${fx.teams.away.name}…`);
+    try {
+      const data = await loadMatchData(fx, () => {}, sameComp);
+      items.push({ fx, data });
+    } catch (e) { term.log(`  saltata: ${e.message}`); }
+  }
+  term.log('creo la classifica dei segnali…');
+  scan = { leagueId, items };
+  await new Promise(r => setTimeout(r, 300));
+  renderScan();
 }
+
+function renderScan() {
+  if (!scan) return;
+  const minOdds = getSettings().minOdds;
+  const W = { 'Molto forte': 3, Forte: 2, Interessante: 1 };
+  const all = [];
+  for (const it of scan.items) {
+    const res = analyzeMatch({ ...it.data, minOdds });
+    const tag = `${it.fx.teams.home.name} – ${it.fx.teams.away.name} · ${rome(it.fx.fixture.date, { hour: '2-digit', minute: '2-digit' })}`;
+    for (const s of [...res.main, ...res.team]) { all.push({ s, fx: it.fx, tag }); SIG_MAP.set(keyOf(it.fx, s), s); }
+  }
+  all.sort((a, b) => W[b.s.level] - W[a.s.level] || b.s.r - a.s.r || b.s.n - a.s.n);
+  const filtered = all.filter(x => applyFilters([x.s]).length);
+  const { shown, more } = limit('scan', filtered, 24);
+  const out = $('#scan-out');
+  out.innerHTML = `
+    ${controlsHtml([...Object.values(PLAYER_MARKETS).map(m => m.label), 'Squadra'])}
+    <h3 class="section-title">🏆 Classifica segnali · ${scan.items.length} partite</h3>
+    ${shown.length ? `<div class="grid">${shown.map((x, i) => sigCard(x.s, i, x.fx, x.tag)).join('')}</div>${more}` : '<p class="muted">Nessun segnale solido in questa giornata con i filtri attuali.</p>'}
+    <p class="small muted">Lo scanner usa la titolarità stimata. Per una partita precisa aprila dall'elenco e usa "Aggiorna con le ufficiali".</p>`;
+  bindCards(out, () => renderScan());
+}
+
+// ---------- Navigazione ----------
+function showView(v) {
+  for (const id of ['picker', 'scanner', 'analysis']) $('#' + id).classList.toggle('hidden', id !== v);
+  scrollTo(0, 0);
+}
+function goHome() { showView('picker'); }
 
 // ---------- Avvio ----------
-const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Rome' });
-$('#date').value = today;
+$('#date').value = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Rome' });
 $('#date').addEventListener('change', loadDay);
 $('#search').addEventListener('input', renderDay);
+$('#only-favs').addEventListener('change', renderDay);
+$('#scan-btn').onclick = openScanner;
 $('#home-link').onclick = goHome;
-$('#basket-btn').onclick = () => $('#basket').classList.toggle('hidden');
-$('#basket-close').onclick = () => $('#basket').classList.add('hidden');
-$('#basket-clear').onclick = () => { store.set('fa-basket', []); renderBasket(); if (current) renderAnalysis(); };
 $('#pass-save').onclick = () => { store.set('fa-pass', $('#pass').value); $('#pass-box').classList.add('hidden'); loadDay(); };
 window.addEventListener('popstate', goHome);
-renderBasket();
+initSlip({
+  onChange: () => {
+    if (!$('#analysis').classList.contains('hidden') && current) renderAnalysis();
+    if (!$('#scanner').classList.contains('hidden') && scan) renderScan();
+  },
+});
 loadDay();

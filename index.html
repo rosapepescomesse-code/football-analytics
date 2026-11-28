@@ -8,6 +8,14 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&display=swap" />
   <link rel="stylesheet" href="style.css" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="icon" href="/icon-192.png" />
+  <meta name="theme-color" content="#050914" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Analytics" />
 </head>
 <body>
   <header class="topbar">
@@ -30,6 +38,10 @@
           <input type="search" id="search" placeholder="Cerca squadra o campionato…" />
         </div>
         <label class="check"><input type="checkbox" id="same-comp" /> Usa solo le partite della stessa competizione</label>
+        <div class="picker-actions">
+          <label class="check"><input type="checkbox" id="only-favs" /> Solo campionati preferiti ⭐</label>
+          <button id="scan-btn" class="ghost">⚡ Scanner giornata</button>
+        </div>
         <div id="pass-box" class="row hidden">
           <input type="password" id="pass" placeholder="Password del sito" />
           <button id="pass-save">Entra</button>
@@ -39,15 +51,11 @@
     </section>
 
     <!-- Schermata di analisi -->
+    <section id="scanner" class="hidden"></section>
     <section id="analysis" class="hidden"></section>
   </main>
 
-  <aside id="basket" class="drawer hidden">
-    <div class="drawer-head"><b>Le tue selezioni</b><button id="basket-close" class="ghost">✕</button></div>
-    <div id="basket-list"></div>
-    <p class="muted small">Le quote le controlli tu su bet365. Frequenze storiche ≠ probabilità certe.</p>
-    <button id="basket-clear" class="ghost">Svuota</button>
-  </aside>
+  <aside id="basket" class="drawer hidden"></aside>
 
   <script type="module" src="app.js"></script>
 </body>

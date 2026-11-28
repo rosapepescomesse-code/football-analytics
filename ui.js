@@ -153,3 +153,31 @@ export const oddsChip = o => (o ? `<span class="odds" title="Quota stimata dai d
   };
   requestAnimationFrame(tick);
 })();
+
+// ---------- Finestra di dettaglio ----------
+export function openModal(html) {
+  closeModal();
+  const o = document.createElement('div');
+  o.className = 'modal-bg';
+  o.innerHTML = `<div class="modal"><button class="ghost small modal-x" aria-label="Chiudi">✕</button>${html}</div>`;
+  o.addEventListener('click', e => { if (e.target === o || e.target.closest('.modal-x')) closeModal(); });
+  document.body.appendChild(o);
+  document.addEventListener('keydown', escClose);
+}
+function escClose(e) { if (e.key === 'Escape') closeModal(); }
+export function closeModal() { document.querySelector('.modal-bg')?.remove(); document.removeEventListener('keydown', escClose); }
+
+// Tabella delle ultime partite di un giocatore
+export function gamesTable(games, cols, focus, k) {
+  const d = x => x ? new Date(x).toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit' }) : '–';
+  return `<div class="table-wrap"><table class="gtab">
+    <tr><th>Data</th><th>Avversario</th><th>Min</th>${cols.map(([key, lb]) => `<th class="${key === focus ? 'fcol' : ''}">${esc(lb)}</th>`).join('')}</tr>
+    ${games.map(g => `<tr><td>${d(g.date)}</td><td style="text-align:left">${g.home ? '🏠' : '✈️'} ${esc(g.opp || '–')}</td><td>${Math.round(g.min)}'</td>
+      ${cols.map(([key]) => `<td class="${key === focus ? 'fcol ' + (g[key] >= k ? 'hitc' : 'missc') : ''}">${esc(g[key])}</td>`).join('')}</tr>`).join('')}
+  </table></div><p class="small muted">Dalla più recente alla più vecchia · 🏠 casa · ✈️ trasferta. Colonna evidenziata: il mercato della scheda (verde = soglia ${k}+ raggiunta).</p>`;
+}
+
+// ---------- App installabile (PWA) ----------
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && location.protocol === 'https:') {
+  addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}

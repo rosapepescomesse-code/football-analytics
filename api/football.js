@@ -1,5 +1,5 @@
 // Funzione server (Vercel): fa da tramite verso API-Football tenendo nascosta la chiave.
-const ALLOWED = new Set(['fixtures', 'fixtures/statistics', 'fixtures/players', 'status']);
+const ALLOWED = new Set(['fixtures', 'fixtures/statistics', 'fixtures/players', 'fixtures/lineups', 'status']);
 
 export default async function handler(req, res) {
   const key = process.env.API_FOOTBALL_KEY;

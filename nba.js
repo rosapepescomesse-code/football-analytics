@@ -1,30 +1,13 @@
 import { analyzeNba, compactStats, isFinished, sigKey, NBA_MARKETS } from './nba-analysis.js';
-import { limit, resetExpanded, getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip } from './ui.js';
+import { limit, resetExpanded, getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip, openModal, gamesTable } from './ui.js';
+import { store, callApi, register, inSlip, toggle, initSlip, labelOf } from './slip.js';
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const safeUrl = u => (typeof u === 'string' && u.startsWith('https://') ? esc(u) : '');
 const fmt = v => String(v).replace('.', ',');
-
-const store = {
-  get(k) { try { const o = JSON.parse(localStorage.getItem(k)); if (!o) return null; if (o.exp && o.exp < Date.now()) return null; return o.v; } catch { return null; } },
-  set(k, v, ttl) { try { localStorage.setItem(k, JSON.stringify({ v, exp: ttl ? Date.now() + ttl : 0 })); } catch { /* pieno */ } },
-};
-
-async function api(path, params = {}) {
-  const qs = new URLSearchParams({ path, ...params });
-  const pass = store.get('fa-pass');
-  const r = await fetch('/api/nba?' + qs, { headers: pass ? { 'x-app-pass': pass } : {} });
-  const q = r.headers.get('x-quota-remaining');
-  if (q) $('#quota').textContent = `Richieste NBA rimaste oggi: ${q}`;
-  let body;
-  try { body = await r.json(); } catch { throw new Error('Risposta non valida dal server.'); }
-  if (r.status === 401) { $('#pass-box').classList.remove('hidden'); throw new Error('Inserisci la password del sito.'); }
-  if (!r.ok) throw new Error(body.error || body.message || `Errore ${r.status}`);
-  const e = body.errors;
-  if (e && (Array.isArray(e) ? e.length : Object.keys(e).length)) throw new Error(Object.values(e).join(' '));
-  return body.response || [];
-}
+const api = (path, params) => callApi('nba', path, params);
+const rome = (d, o) => new Date(d).toLocaleString('it-IT', { timeZone: 'Europe/Rome', ...o });
 
 const slimGame = g => ({
   id: g.id, season: g.season, league: g.league, date: g.date?.start, status: { short: g.status?.short, long: g.status?.long },
@@ -48,7 +31,7 @@ async function gamesOn(date) {
 
 async function loadNight() {
   const d = $('#date').value;
-  $('#fixtures').innerHTML = '<div class="loader">Carico le partite…</div>';
+  $('#fixtures').innerHTML = '<div class="loader">&gt; carico le partite…</div>';
   try {
     const all = [...await gamesOn(d), ...await gamesOn(addDays(d, 1))];
     const from = new Date(d + 'T12:00:00+01:00').getTime(), to = from + 24 * 3600e3;
@@ -66,7 +49,7 @@ function renderNight() {
   if (!list.length) { box.innerHTML = `<p class="muted">${night.length ? 'Nessuna partita trovata.' : 'Nessuna partita NBA in questa notte.'}</p>`; return; }
   box.innerHTML = '<div class="league-h">NBA · orari italiani</div>' + list.map(g => `
     <div class="fx" data-id="${g.id}">
-      <span class="time">${new Date(g.date).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' })}</span>
+      <span class="time">${rome(g.date, { hour: '2-digit', minute: '2-digit' })}</span>
       <span class="teams"><img src="${safeUrl(g.teams.visitors.logo)}" alt="">${esc(g.teams.visitors.name)} <span class="muted">@</span>
       <img src="${safeUrl(g.teams.home.logo)}" alt="">${esc(g.teams.home.name)}</span>
     </div>`).join('');
@@ -99,25 +82,29 @@ async function lastGames(teamId, game) {
   return { games: list.slice(0, 10), stats };
 }
 
+async function loadData(g, log = () => {}) {
+  log(`scarico partite e box score di ${g.teams.home.name}…`);
+  const h = await lastGames(g.teams.home.id, g);
+  log(`scarico partite e box score di ${g.teams.visitors.name}…`);
+  const a = await lastGames(g.teams.visitors.id, g);
+  return { game: g, homeGames: h.games, awayGames: a.games, homeStats: h.stats, awayStats: a.stats };
+}
+
 // ---------- Studio ----------
 let current = null;
 
 async function study(g) {
   resetExpanded();
-  $('#picker').classList.add('hidden');
+  showView('analysis');
   const view = $('#analysis');
-  view.classList.remove('hidden');
   const term = terminal(view, `analisi · ${g.teams.visitors.name} @ ${g.teams.home.name}`);
   try {
     term.log('collegamento ad API-NBA…');
-    term.log(`scarico partite e box score di ${g.teams.home.name}…`);
-    const h = await lastGames(g.teams.home.id, g);
-    term.log(`scarico partite e box score di ${g.teams.visitors.name}…`);
-    const a = await lastGames(g.teams.visitors.id, g);
+    const data = await loadData(g, m => term.log(m));
     term.log('calcolo frequenze, incroci e quote stimate…');
-    current = { g, data: { game: g, homeGames: h.games, awayGames: a.games, homeStats: h.stats, awayStats: a.stats } };
+    current = { g, data };
     recompute();
-    await new Promise(r => setTimeout(r, 350));
+    await new Promise(r => setTimeout(r, 300));
     render();
     history.pushState({ a: 1 }, '');
   } catch (e) {
@@ -130,16 +117,21 @@ function recompute() { current.res = analyzeNba({ ...current.data, minOdds: getS
 
 const pillClass = l => (l === 'Molto forte' ? 'mf' : l === 'Forte' ? 'f' : 'int');
 const pill = l => `<span class="pill ${pillClass(l)}">${esc(l)}</span>`;
-const label = s => s.type === 'player' ? `${s.player.name} — ${s.market} ${s.k}+` : `${s.label} — ${s.line}`;
+const ctxOf = g => ({ sport: 'nba', matchId: g.id, match: `${g.teams.visitors.name} @ ${g.teams.home.name}`, date: g.date, homeId: g.teams.home.id, awayId: g.teams.visitors.id });
+const keyOf = (g, s) => `${g.id}|${sigKey(s)}`;
+const SIG_MAP = new Map();
 
-function addBtn(s) {
-  const k = sigKey(s), inB = basket().some(b => b.key === k);
-  return `<button class="small ${inB ? 'ghost' : ''}" data-add="${esc(k)}">${inB ? '✓ Aggiunta' : '+ Selezione'}</button>`;
+function addBtn(key) {
+  const on = inSlip(key);
+  return `<button class="small ${on ? 'ghost' : ''}" data-add="${esc(key)}">${on ? '✓ Aggiunta' : '+ Selezione'}</button>`;
 }
 
-function card(s, i = 0) {
+function card(s, i = 0, g = current.g, tag = '') {
+  const key = keyOf(g, s);
+  register(key, s, ctxOf(g));
+  const head = tag ? `<div class="mtag">${esc(tag)}</div>` : '';
   if (s.type === 'team') return `
-    <div class="sig" style="--i:${i}">
+    <div class="sig" style="--i:${i}">${head}
       <div class="sig-head"><div class="who"><b>${esc(s.label)}</b><span class="muted small">Mercato di squadra</span></div>${pill(s.level)}</div>
       <div class="line">${esc(s.line)} ${oddsChip(s.odds)}</div>
       ${bars(s.series)}
@@ -149,14 +141,14 @@ function card(s, i = 0) {
         <div class="box"><div class="v opp-${s.opp}">${esc(s.opp)}</div><div class="l">Incrocio</div></div>
         <div class="box"><div class="v">${Math.round(s.r * 100)}%</div><div class="l">Frequenza</div></div>
       </div>
-      <div class="sig-foot"><span class="small muted">${esc(s.text)}</span>${addBtn(s)}</div>
+      <div class="sig-foot"><span class="small muted">${esc(s.text)}</span>${addBtn(key)}</div>
     </div>`;
-  const logo = s.team === current.g.teams.home.name ? current.g.teams.home.logo : current.g.teams.visitors.logo;
+  const logo = s.team === g.teams.home.name ? g.teams.home.logo : g.teams.visitors.logo;
   return `
-    <div class="sig" style="--i:${i}">
-      <div class="sig-head">
+    <div class="sig" style="--i:${i}">${head}
+      <div class="sig-head clickable" data-detail="${esc(key)}" title="Tocca per le ultime 10 partite">
         <img class="ph" src="${safeUrl(logo)}" alt="" style="object-fit:contain;padding:4px">
-        <div class="who"><b>${esc(s.player.name)}</b><span class="muted small">${esc(s.team)}${s.player.pos ? ' · ' + esc(s.player.pos) : ''}</span></div>
+        <div class="who"><b>${esc(s.player.name)} <span class="info">ⓘ</span></b><span class="muted small">${esc(s.team)}${s.player.pos ? ' · ' + esc(s.player.pos) : ''}</span></div>
         ${pill(s.level)}
       </div>
       <div class="line">${esc(s.market)} ${s.k}+ ${oddsChip(s.odds)}</div>
@@ -165,17 +157,33 @@ function card(s, i = 0) {
         <div class="box"><div class="v">${s.hits}/${s.n}</div><div class="l">Ultime ${s.n}</div></div>
         <div class="box"><div class="v">${s.venue.n ? `${s.venue.hits}/${s.venue.n}` : '–'}</div><div class="l">${esc(s.venue.label)}</div></div>
         <div class="box"><div class="v">${num(s.avg)}</div><div class="l">Media · ${s.avgMin}'</div></div>
-        <div class="box"><div class="v opp-${s.opp}">${s.oppValue != null ? fmt(s.oppValue) : 'n.d.'}</div><div class="l">Avversario</div></div>
+        <div class="box"><div class="v opp-${s.opp}">${s.oppValue != null ? num(s.oppValue) : 'n.d.'}</div><div class="l">Avversario</div></div>
       </div>
       <div class="small">${esc(s.text)}</div>
-      <div class="sig-foot"><span class="small muted">Minutaggio: <b>${esc(s.tit.label)}</b> (${s.tit.s5}/${s.tit.last5} gare da 24'+)</span>${addBtn(s)}</div>
+      <div class="sig-foot"><span class="small muted">Minutaggio: <b>${esc(s.tit.label)}</b> (${s.tit.s5}/${s.tit.last5} gare da 24'+)</span>${addBtn(key)}</div>
     </div>`;
 }
 
-function render() {
+const DETAIL_COLS = [['points', 'Punti'], ['reb', 'Rimb.'], ['ast', 'Assist'], ['tpm', 'Triple'], ['pra', 'PRA']];
+
+function bindCards(root, rerender) {
+  root.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => toggle(b.dataset.add)));
+  root.querySelectorAll('[data-detail]').forEach(el => el.addEventListener('click', () => {
+    const s = SIG_MAP.get(el.dataset.detail);
+    if (!s) return;
+    openModal(`<div class="sig-head"><div class="who"><b>${esc(s.player.name)}</b><span class="muted small">${esc(s.team)} · media ${s.avgMin}'</span></div>${pill(s.level)}</div>
+      <h3 class="section-title">Ultime ${s.games.length} partite</h3>${gamesTable(s.games, DETAIL_COLS, s.mkey, s.k)}`);
+  }));
+  bindControls(root, { onOdds: () => rerender(true), onFilter: () => rerender(false) });
+  countUp(root);
+}
+
+function render(recalc) {
+  if (recalc) recompute();
   const { g, res } = current;
   const { A, B, names } = res;
-  const when = new Date(g.date).toLocaleString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' });
+  for (const s of [...res.main, ...res.aggressive, ...res.uncertain]) SIG_MAP.set(keyOf(g, s), s);
+  const when = rome(g.date, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   const section = (t, items, empty, note = '') => `<h3 class="section-title">${t}</h3>${note}
     ${(items = applyFilters(items)).length ? (({ shown, more }) => `<div class="grid">${shown.map((x, i) => card(x, i)).join('')}</div>${more}`)(limit(t, items)) : `<p class="muted">${empty}</p>`}`;
   const row = (lbl, k) => `<tr><td>${lbl}</td>
@@ -186,14 +194,14 @@ function render() {
     <button class="ghost" id="back">← Partite</button>
     <div class="card" style="margin-top:12px"><div class="match-head">
       <div><img src="${safeUrl(g.teams.home.logo)}" alt=""><div>${esc(names.A)}</div></div>
-      <div><h2>vs</h2><div class="muted small">NBA · ${esc(when)}</div>
+      <div><h2>VS</h2><div class="muted small">NBA · ${esc(when)}</div>
         <div class="muted small">Campione: ultime ${A.recs.length} + ${B.recs.length} partite</div></div>
       <div><img src="${safeUrl(g.teams.visitors.logo)}" alt=""><div>${esc(names.B)}</div></div>
     </div></div>
     ${controlsHtml([...Object.values(NBA_MARKETS).map(m => m.label), 'Squadra'])}
-    <p class="small muted">Quota stimata dai dati (≈): le giocate sotto la quota minima sono nascoste e la soglia sale da sola. Non è la quota reale del bookmaker.</p>
+    <p class="small muted">Quota stimata dai dati (≈): le giocate sotto la quota minima sono nascoste e la soglia sale da sola. Non è la quota reale del bookmaker. Tocca il nome di un giocatore per vedere le sue ultime 10.</p>
     ${res.warnings.map(w => `<div class="warn">⚠ ${esc(w)} Livelli da prendere con più cautela.</div>`).join('')}
-    <div class="warn">Il minutaggio è stimato dalle ultime 5 gare: il sito non conosce infortuni, riposi (back-to-back) o rientri. Controlla l'injury report prima di giocare.</div>
+    <div class="warn">Il minutaggio è stimato dalle ultime 5 gare: il sito non conosce infortuni, riposi o rientri. Controlla l'injury report prima di giocare.</div>
 
     <h3 class="section-title">📊 Squadre e indici incrociati</h3>
     <div class="card table-wrap"><table>
@@ -211,51 +219,78 @@ function render() {
     <h3 class="section-title">🔗 C · Abbinamenti possibili</h3>
     ${res.combos.length ? `<div class="grid">${res.combos.map((c, i) => `
       <div class="sig combo"><b>Doppia ${i + 1}</b>
-        <div>• ${esc(label(c.a))} ${oddsChip(c.a.odds)} ${pill(c.a.level)}</div><div>• ${esc(label(c.b))} ${oddsChip(c.b.odds)} ${pill(c.b.level)}</div>
+        <div>• ${esc(labelOf(c.a))} ${oddsChip(c.a.odds)} ${pill(c.a.level)}</div><div>• ${esc(labelOf(c.b))} ${oddsChip(c.b.odds)} ${pill(c.b.level)}</div>
         ${c.notes.map(n => `<div class="small" style="color:var(--int)">⚠ ${esc(n)}</div>`).join('')}
       </div>`).join('')}</div>` : '<p class="muted">Servono almeno due segnali solidi per proporre abbinamenti.</p>'}
 
     <div class="disclaimer">Dati: API-NBA. Per rimbalzi, assist e triple l'API non fornisce i dati concessi dagli avversari, quindi questi mercati non arrivano a "Molto forte". Frequenze storiche ≠ probabilità reali.</div>`;
   $('#back').onclick = goHome;
-  $('#analysis').querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => toggle(b.dataset.add)));
-  bindControls($('#analysis'), { onOdds: () => { recompute(); render(); }, onFilter: render });
-  countUp($('#analysis'));
+  bindCards($('#analysis'), r => render(r));
 }
 
-// ---------- Selezioni (condivise con la sezione calcio) ----------
-const basket = () => store.get('fa-basket') || [];
-function toggle(key) {
-  const all = [...current.res.main, ...current.res.aggressive, ...current.res.team, ...current.res.uncertain];
-  const s = all.find(x => sigKey(x) === key);
-  let b = basket();
-  if (b.some(x => x.key === key)) b = b.filter(x => x.key !== key);
-  else if (s) b.push({ key, text: '🏀 ' + label(s), level: s.level, match: `${current.g.teams.visitors.name} @ ${current.g.teams.home.name}` });
-  store.set('fa-basket', b);
-  renderBasket(); render();
-}
-function renderBasket() {
-  const b = basket();
-  $('#basket-count').textContent = b.length;
-  $('#basket-list').innerHTML = b.length ? b.map(x => `
-    <div class="bitem"><div><div>${esc(x.text)}</div><div class="small muted">${esc(x.match)}</div></div>
-    <div>${pill(x.level)}<br><button class="ghost small" data-del="${esc(x.key)}">Rimuovi</button></div></div>`).join('')
-    : '<p class="muted">Nessuna selezione. Aggiungile dalle schede.</p>';
-  $('#basket-list').querySelectorAll('[data-del]').forEach(btn => btn.onclick = () => {
-    store.set('fa-basket', basket().filter(x => x.key !== btn.dataset.del));
-    renderBasket(); if (current && !$('#analysis').classList.contains('hidden')) render();
-  });
+// ---------- Scanner della notte ----------
+let scan = null;
+
+async function runScanner() {
+  showView('scanner');
+  resetExpanded();
+  const view = $('#scanner');
+  view.innerHTML = '<button class="ghost" id="back2">← Partite</button><div id="scan-out"></div>';
+  $('#back2').onclick = goHome;
+  const games = night.filter(g => !isFinished(g)).slice(0, 15);
+  const out = $('#scan-out');
+  if (!games.length) { out.innerHTML = '<p class="muted">Nessuna partita ancora da giocare in questa notte.</p>'; return; }
+  const term = terminal(out, 'scanner · NBA');
+  const items = [];
+  for (const [i, g] of games.entries()) {
+    term.log(`[${i + 1}/${games.length}] ${g.teams.visitors.name} @ ${g.teams.home.name}…`);
+    try { items.push({ g, data: await loadData(g) }); } catch (e) { term.log(`  saltata: ${e.message}`); }
+  }
+  term.log('creo la classifica dei segnali…');
+  scan = { items };
+  await new Promise(r => setTimeout(r, 300));
+  renderScan();
 }
 
-function goHome() { $('#analysis').classList.add('hidden'); $('#picker').classList.remove('hidden'); }
+function renderScan() {
+  if (!scan) return;
+  const minOdds = getSettings().minOdds;
+  const W = { 'Molto forte': 3, Forte: 2, Interessante: 1 };
+  const all = [];
+  for (const it of scan.items) {
+    const res = analyzeNba({ ...it.data, minOdds });
+    const tag = `${it.g.teams.visitors.name} @ ${it.g.teams.home.name} · ${rome(it.g.date, { hour: '2-digit', minute: '2-digit' })}`;
+    for (const s of [...res.main, ...res.team]) { all.push({ s, g: it.g, tag }); SIG_MAP.set(keyOf(it.g, s), s); }
+  }
+  all.sort((a, b) => W[b.s.level] - W[a.s.level] || b.s.r - a.s.r || b.s.n - a.s.n);
+  const filtered = all.filter(x => applyFilters([x.s]).length);
+  const { shown, more } = limit('scan', filtered, 24);
+  const out = $('#scan-out');
+  out.innerHTML = `
+    ${controlsHtml([...Object.values(NBA_MARKETS).map(m => m.label), 'Squadra'])}
+    <h3 class="section-title">🏆 Classifica segnali · ${scan.items.length} partite</h3>
+    ${shown.length ? `<div class="grid">${shown.map((x, i) => card(x.s, i, x.g, x.tag)).join('')}</div>${more}` : '<p class="muted">Nessun segnale solido stanotte con i filtri attuali.</p>'}`;
+  bindCards(out, () => renderScan());
+}
+
+// ---------- Navigazione ----------
+function showView(v) {
+  for (const id of ['picker', 'scanner', 'analysis']) $('#' + id).classList.toggle('hidden', id !== v);
+  scrollTo(0, 0);
+}
+function goHome() { showView('picker'); }
 
 $('#date').value = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Rome' });
 $('#date').addEventListener('change', loadNight);
 $('#search').addEventListener('input', renderNight);
+$('#scan-btn').onclick = runScanner;
 $('#home-link').onclick = goHome;
-$('#basket-btn').onclick = () => $('#basket').classList.toggle('hidden');
-$('#basket-close').onclick = () => $('#basket').classList.add('hidden');
-$('#basket-clear').onclick = () => { store.set('fa-basket', []); renderBasket(); if (current) render(); };
 $('#pass-save').onclick = () => { store.set('fa-pass', $('#pass').value); $('#pass-box').classList.add('hidden'); loadNight(); };
 window.addEventListener('popstate', goHome);
-renderBasket();
+initSlip({
+  onChange: () => {
+    if (!$('#analysis').classList.contains('hidden') && current) render();
+    if (!$('#scanner').classList.contains('hidden') && scan) renderScan();
+  },
+});
 loadNight();

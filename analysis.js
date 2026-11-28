@@ -100,7 +100,7 @@ function gradeOpp(value, baseline) {
 function teamMarkets(ctx) {
   const out = [];
   const { A, B, names, minOdds } = ctx;
-  const add = (label, samples, expected) => {
+  const add = (label, samples, expected, meta) => {
     const n = samples.length;
     if (n < 8) return;
     const max = Math.max(...samples);
@@ -113,7 +113,7 @@ function teamMarkets(ctx) {
       if (est.odds >= minOdds) {
         const margin = Math.max(1, k * 0.15);
         const opp = expected >= k + margin ? 'favorevole' : expected < k ? 'sfavorevole' : 'neutro';
-        out.push(mkTeam(label, `Almeno ${k}`, hits, n, expected, opp, est, samples.map(v => v >= k)));
+        out.push(mkTeam(label, `Almeno ${k}`, hits, n, expected, opp, est, samples.map(v => v >= k), { ...meta, dir: 'over', k }));
         break;
       }
     }
@@ -125,32 +125,32 @@ function teamMarkets(ctx) {
       if (est.odds >= minOdds) {
         const margin = Math.max(1, u * 0.15);
         const opp = expected <= u - margin ? 'favorevole' : expected > u ? 'sfavorevole' : 'neutro';
-        out.push(mkTeam(label, `Massimo ${u}`, hits, n, expected, opp, est, samples.map(v => v <= u)));
+        out.push(mkTeam(label, `Massimo ${u}`, hits, n, expected, opp, est, samples.map(v => v <= u), { ...meta, dir: 'under', k: u }));
         break;
       }
     }
   };
-  const mkTeam = (label, line, hits, n, expected, opp, est, series) => {
+  const mkTeam = (label, line, hits, n, expected, opp, est, series, meta) => {
     const r = hits / n;
     let level = r >= 0.75 ? LEVELS.F : LEVELS.INT;
     if (r >= 0.85 && n >= 16 && opp === 'favorevole') level = LEVELS.MF;
     if (opp === 'sfavorevole') level = LEVELS.INT;
     return {
-      type: 'team', label, line, hits, n, r, expected: r1(expected), opp, level, odds: est.odds, p: est.p, series,
+      type: 'team', label, line, hits, n, r, expected: r1(expected), opp, level, odds: est.odds, p: est.p, series, ...meta,
       text: `${hits}/${n} nei campioni incrociati. Indice incrociato ${String(r1(expected)).replace(".", ",")}.`,
     };
   };
   for (const m of ['shots', 'sot', 'corners', 'offsides', 'fouls']) {
-    for (const [T, O, name] of [[A, B, names.A], [B, A, names.B]]) {
+    for (const [T, O, name, scope] of [[A, B, names.A, 'A'], [B, A, names.B, 'B']]) {
       const samples = [...T.recs.slice(0, 10).map(r => r.own[m] ?? 0), ...O.recs.slice(0, 10).map(r => r.opp[m] ?? 0)];
       const expected = (T.l10.made[m] + O.l10.conc[m]) / 2;
-      add(`${TEAM_METRICS[m]} ${name}`, samples, expected);
+      add(`${TEAM_METRICS[m]} ${name}`, samples, expected, { metric: m, scope, team: name });
     }
   }
   for (const m of ['corners', 'fouls', 'shots', 'sot', 'offsides']) {
     const samples = [...A.recs.slice(0, 10), ...B.recs.slice(0, 10)].map(r => (r.own[m] ?? 0) + (r.opp[m] ?? 0));
     const expected = (A.l10.made[m] + B.l10.conc[m]) / 2 + (B.l10.made[m] + A.l10.conc[m]) / 2;
-    add(`${TEAM_METRICS[m]} totali partita`, samples, expected);
+    add(`${TEAM_METRICS[m]} totali partita`, samples, expected, { metric: m, scope: 'T' });
   }
   return out;
 }
@@ -163,13 +163,14 @@ function playerPool(teamId, fixtures) {
     const isHome = fx.home.id === teamId;
     for (const p of fx.players[teamId]) {
       if (!pool.has(p.id)) pool.set(p.id, { id: p.id, name: p.name, photo: p.photo, pos: p.pos, apps: [] });
-      pool.get(p.id).apps.push({ ...p, isHome, idx, date: fx.date });
+      pool.get(p.id).apps.push({ ...p, isHome, idx, date: fx.date, oppName: isHome ? fx.away.name : fx.home.name });
     }
   });
   return { pool: [...pool.values()], teamMatches: withP.length };
 }
 
-function titolarita(pl, teamMatches) {
+function titolarita(pl, teamMatches, lineup) {
+  if (lineup) return lineup.has(pl.id) ? { label: 'ufficiale', ok: true, s5: 0, last5: 0, official: true } : null;
   const last5 = Math.min(5, teamMatches);
   const s5 = pl.apps.filter(a => a.idx < 5 && !a.sub).length;
   const startedLast = pl.apps.some(a => a.idx === 0 && !a.sub);
@@ -179,7 +180,7 @@ function titolarita(pl, teamMatches) {
 
 function playerSignals(ctx, side) {
   const { fixtures, teamId, oppSum, base, isHomeNext, teamName } = side;
-  const { minOdds } = ctx;
+  const { minOdds, lineup } = ctx;
   const { pool, teamMatches } = playerPool(teamId, fixtures);
   const main = [], aggressive = [], uncertain = [], profiles = [];
 
@@ -188,7 +189,9 @@ function playerSignals(ctx, side) {
     const starts = pl.apps.filter(a => !a.sub).slice(0, 10);
     const n = starts.length;
     if (n < 5) continue;
-    const tit = titolarita(pl, teamMatches);
+    const tit = titolarita(pl, teamMatches, lineup);
+    if (!tit) continue;
+    const games = starts.map(a => ({ date: a.date, opp: a.oppName, home: a.isHome, min: a.min, shots: a.shots, sot: a.sot, foulsC: a.foulsC, foulsD: a.foulsD, offsides: a.offsides }));
     const avgMin = Math.round(mean(starts.map(a => a.min)));
     const prof = { ...pl, tit, n, avgMin, team: teamName, avg: {} };
 
@@ -220,7 +223,7 @@ function playerSignals(ctx, side) {
           type: 'player', player: { id: pl.id, name: pl.name, photo: pl.photo, pos: pl.pos }, team: teamName,
           market: def.label, mkey: m, k, hits, n, r, h5, n5: f5.length,
           venue: { hits: vh, n: venueApps.length, label: isHomeNext ? 'in casa' : 'in trasferta' },
-          avg, avgMin, oppValue, opp, oppText: def.oppText(oppValue), tit, level, odds: est.odds, p: est.p, series,
+          avg, avgMin, oppValue, opp, oppText: def.oppText(oppValue), tit, level, odds: est.odds, p: est.p, series, games,
         };
       });
 
@@ -302,7 +305,7 @@ function combos(signals) {
 export const sigKey = s => s.type === 'player' ? `${s.player.id}-${s.mkey}-${s.k}` : `${s.label}-${s.line}`;
 
 // ---------- Analisi completa ----------
-export function analyzeMatch({ fixture, homeFixtures, awayFixtures, minOdds = 1.2 }) {
+export function analyzeMatch({ fixture, homeFixtures, awayFixtures, minOdds = 1.2, lineup = null }) {
   const hId = fixture.teams.home.id, aId = fixture.teams.away.id;
   const names = { A: fixture.teams.home.name, B: fixture.teams.away.name };
   const A = summarize(teamRecords(hId, homeFixtures));
@@ -316,7 +319,7 @@ export function analyzeMatch({ fixture, homeFixtures, awayFixtures, minOdds = 1.
     cross[m] = { A: r1((A.l10.made[m] + B.l10.conc[m]) / 2), B: r1((B.l10.made[m] + A.l10.conc[m]) / 2) };
   }
 
-  const ctx = { A, B, names, minOdds };
+  const ctx = { A, B, names, minOdds, lineup };
   const pA = playerSignals(ctx, { fixtures: homeFixtures, teamId: hId, oppSum: B, base, isHomeNext: true, teamName: names.A });
   const pB = playerSignals(ctx, { fixtures: awayFixtures, teamId: aId, oppSum: A, base, isHomeNext: false, teamName: names.B });
 
