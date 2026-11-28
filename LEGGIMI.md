@@ -34,3 +34,8 @@ Per ogni analisi servono circa 3-5 richieste. Le partite già scaricate restano 
 In alto c'è il selettore **⚽ Calcio / 🏀 NBA**. La sezione NBA usa la stessa chiave (`API_FOOTBALL_KEY`): serve però l'abbonamento API-NBA attivo sulla stessa dashboard.
 Mercati: punti, rimbalzi, assist, triple, PRA (punti+rimbalzi+assist), punti di squadra e totali over/under.
 Il sito non conosce infortuni e riposi: controlla sempre l'injury report.
+
+## Quota minima (versione 3)
+Ogni segnale mostra una **quota stimata (≈)** calcolata dai dati: frequenza osservata + modello statistico sulla media, meno il margine tipico del bookmaker (~7%).
+Le giocate sotto la **quota minima** (default 1,20, modificabile in alto nell'analisi) sono nascoste e la soglia sale da sola (es. da 1+ tiro a 2+ tiri).
+È una stima: la quota reale va sempre controllata sul bookmaker.

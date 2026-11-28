@@ -1,4 +1,5 @@
-import { analyzeNba, compactStats, isFinished, sigKey } from './nba-analysis.js';
+import { analyzeNba, compactStats, isFinished, sigKey, NBA_MARKETS } from './nba-analysis.js';
+import { getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip } from './ui.js';
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -105,11 +106,17 @@ async function study(g) {
   $('#picker').classList.add('hidden');
   const view = $('#analysis');
   view.classList.remove('hidden');
-  view.innerHTML = '<div class="loader">Scarico partite e statistiche dei giocatori…</div>';
+  const term = terminal(view, `analisi · ${g.teams.visitors.name} @ ${g.teams.home.name}`);
   try {
+    term.log('collegamento ad API-NBA…');
+    term.log(`scarico partite e box score di ${g.teams.home.name}…`);
     const h = await lastGames(g.teams.home.id, g);
+    term.log(`scarico partite e box score di ${g.teams.visitors.name}…`);
     const a = await lastGames(g.teams.visitors.id, g);
-    current = { g, res: analyzeNba({ game: g, homeGames: h.games, awayGames: a.games, homeStats: h.stats, awayStats: a.stats }) };
+    term.log('calcolo frequenze, incroci e quote stimate…');
+    current = { g, data: { game: g, homeGames: h.games, awayGames: a.games, homeStats: h.stats, awayStats: a.stats } };
+    recompute();
+    await new Promise(r => setTimeout(r, 350));
     render();
     history.pushState({ a: 1 }, '');
   } catch (e) {
@@ -117,6 +124,8 @@ async function study(g) {
     $('#back').onclick = goHome;
   }
 }
+
+function recompute() { current.res = analyzeNba({ ...current.data, minOdds: getSettings().minOdds }); }
 
 const pillClass = l => (l === 'Molto forte' ? 'mf' : l === 'Forte' ? 'f' : 'int');
 const pill = l => `<span class="pill ${pillClass(l)}">${esc(l)}</span>`;
@@ -127,14 +136,15 @@ function addBtn(s) {
   return `<button class="small ${inB ? 'ghost' : ''}" data-add="${esc(k)}">${inB ? '✓ Aggiunta' : '+ Selezione'}</button>`;
 }
 
-function card(s) {
+function card(s, i = 0) {
   if (s.type === 'team') return `
-    <div class="sig">
+    <div class="sig" style="--i:${i}">
       <div class="sig-head"><div class="who"><b>${esc(s.label)}</b><span class="muted small">Mercato di squadra</span></div>${pill(s.level)}</div>
-      <div class="line">${esc(s.line)}</div>
+      <div class="line">${esc(s.line)} ${oddsChip(s.odds)}</div>
+      ${bars(s.series)}
       <div class="boxes">
         <div class="box"><div class="v">${s.hits}/${s.n}</div><div class="l">Campioni</div></div>
-        <div class="box"><div class="v">${fmt(s.expected)}</div><div class="l">Indice</div></div>
+        <div class="box"><div class="v">${num(s.expected)}</div><div class="l">Indice</div></div>
         <div class="box"><div class="v opp-${s.opp}">${esc(s.opp)}</div><div class="l">Incrocio</div></div>
         <div class="box"><div class="v">${Math.round(s.r * 100)}%</div><div class="l">Frequenza</div></div>
       </div>
@@ -142,17 +152,18 @@ function card(s) {
     </div>`;
   const logo = s.team === current.g.teams.home.name ? current.g.teams.home.logo : current.g.teams.visitors.logo;
   return `
-    <div class="sig">
+    <div class="sig" style="--i:${i}">
       <div class="sig-head">
         <img class="ph" src="${safeUrl(logo)}" alt="" style="object-fit:contain;padding:4px">
         <div class="who"><b>${esc(s.player.name)}</b><span class="muted small">${esc(s.team)}${s.player.pos ? ' · ' + esc(s.player.pos) : ''}</span></div>
         ${pill(s.level)}
       </div>
-      <div class="line">${esc(s.market)} ${s.k}+</div>
+      <div class="line">${esc(s.market)} ${s.k}+ ${oddsChip(s.odds)}</div>
+      ${bars(s.series, s.k)}
       <div class="boxes">
         <div class="box"><div class="v">${s.hits}/${s.n}</div><div class="l">Ultime ${s.n}</div></div>
         <div class="box"><div class="v">${s.venue.n ? `${s.venue.hits}/${s.venue.n}` : '–'}</div><div class="l">${esc(s.venue.label)}</div></div>
-        <div class="box"><div class="v">${fmt(s.avg)}</div><div class="l">Media · ${s.avgMin}'</div></div>
+        <div class="box"><div class="v">${num(s.avg)}</div><div class="l">Media · ${s.avgMin}'</div></div>
         <div class="box"><div class="v opp-${s.opp}">${s.oppValue != null ? fmt(s.oppValue) : 'n.d.'}</div><div class="l">Avversario</div></div>
       </div>
       <div class="small">${esc(s.text)}</div>
@@ -165,7 +176,7 @@ function render() {
   const { A, B, names } = res;
   const when = new Date(g.date).toLocaleString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' });
   const section = (t, items, empty, note = '') => `<h3 class="section-title">${t}</h3>${note}
-    ${items.length ? `<div class="grid">${items.map(card).join('')}</div>` : `<p class="muted">${empty}</p>`}`;
+    ${(items = applyFilters(items)).length ? `<div class="grid">${items.map((x, i) => card(x, i)).join('')}</div>` : `<p class="muted">${empty}</p>`}`;
   const row = (lbl, k) => `<tr><td>${lbl}</td>
     <td>${fmt(A.l10[k])}</td><td>${fmt(A.l5[k])}</td><td>${fmt(A.home[k])}</td>
     <td>${fmt(B.l10[k])}</td><td>${fmt(B.l5[k])}</td><td>${fmt(B.away[k])}</td></tr>`;
@@ -178,6 +189,8 @@ function render() {
         <div class="muted small">Campione: ultime ${A.recs.length} + ${B.recs.length} partite</div></div>
       <div><img src="${safeUrl(g.teams.visitors.logo)}" alt=""><div>${esc(names.B)}</div></div>
     </div></div>
+    ${controlsHtml([...Object.values(NBA_MARKETS).map(m => m.label), 'Squadra'])}
+    <p class="small muted">Quota stimata dai dati (≈): le giocate sotto la quota minima sono nascoste e la soglia sale da sola. Non è la quota reale del bookmaker.</p>
     ${res.warnings.map(w => `<div class="warn">⚠ ${esc(w)} Livelli da prendere con più cautela.</div>`).join('')}
     <div class="warn">Il minutaggio è stimato dalle ultime 5 gare: il sito non conosce infortuni, riposi (back-to-back) o rientri. Controlla l'injury report prima di giocare.</div>
 
@@ -197,13 +210,15 @@ function render() {
     <h3 class="section-title">🔗 C · Abbinamenti possibili</h3>
     ${res.combos.length ? `<div class="grid">${res.combos.map((c, i) => `
       <div class="sig combo"><b>Doppia ${i + 1}</b>
-        <div>• ${esc(label(c.a))} ${pill(c.a.level)}</div><div>• ${esc(label(c.b))} ${pill(c.b.level)}</div>
+        <div>• ${esc(label(c.a))} ${oddsChip(c.a.odds)} ${pill(c.a.level)}</div><div>• ${esc(label(c.b))} ${oddsChip(c.b.odds)} ${pill(c.b.level)}</div>
         ${c.notes.map(n => `<div class="small" style="color:var(--int)">⚠ ${esc(n)}</div>`).join('')}
       </div>`).join('')}</div>` : '<p class="muted">Servono almeno due segnali solidi per proporre abbinamenti.</p>'}
 
     <div class="disclaimer">Dati: API-NBA. Per rimbalzi, assist e triple l'API non fornisce i dati concessi dagli avversari, quindi questi mercati non arrivano a "Molto forte". Frequenze storiche ≠ probabilità reali.</div>`;
   $('#back').onclick = goHome;
   $('#analysis').querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => toggle(b.dataset.add)));
+  bindControls($('#analysis'), { onOdds: () => { recompute(); render(); }, onFilter: render });
+  countUp($('#analysis'));
 }
 
 // ---------- Selezioni (condivise con la sezione calcio) ----------

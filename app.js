@@ -1,4 +1,5 @@
-import { analyzeMatch, compactFixture, FINISHED, TEAM_METRICS, sigKey } from './analysis.js';
+import { analyzeMatch, compactFixture, FINISHED, TEAM_METRICS, sigKey, PLAYER_MARKETS } from './analysis.js';
+import { getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip } from './ui.js';
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -135,8 +136,10 @@ async function study(fx) {
   $('#picker').classList.add('hidden');
   const view = $('#analysis');
   view.classList.remove('hidden');
-  const progress = msg => { view.innerHTML = `<div class="loader">${esc(msg)}</div>`; };
-  progress('Cerco le ultime partite delle due squadre…');
+  const term = terminal(view, `analisi · ${fx.teams.home.name} vs ${fx.teams.away.name}`);
+  const progress = msg => term.log(msg);
+  progress(`collegamento ad API-Football…`);
+  progress(`cerco le ultime partite di ${fx.teams.home.name} e ${fx.teams.away.name}…`);
   try {
     const sameComp = $('#same-comp').checked;
     const [hm, am] = await Promise.all([
@@ -148,7 +151,10 @@ async function study(fx) {
     const byId = new Map(details.map(d => [d.id, d]));
     const homeFixtures = hm.map(m => byId.get(m.fixture.id)).filter(Boolean);
     const awayFixtures = am.map(m => byId.get(m.fixture.id)).filter(Boolean);
-    current = { fx, res: analyzeMatch({ fixture: fx, homeFixtures, awayFixtures }), sameComp };
+    progress(`calcolo indici incrociati, frequenze e quote stimate…`);
+    current = { fx, data: { fixture: fx, homeFixtures, awayFixtures }, sameComp };
+    recompute();
+    await new Promise(r => setTimeout(r, 350));
     renderAnalysis();
     history.pushState({ a: 1 }, '');
   } catch (e) {
@@ -157,35 +163,39 @@ async function study(fx) {
   }
 }
 
+function recompute() { current.res = analyzeMatch({ ...current.data, minOdds: getSettings().minOdds }); }
+
 const pillClass = l => (l === 'Molto forte' ? 'mf' : l === 'Forte' ? 'f' : 'int');
 const pill = l => `<span class="pill ${pillClass(l)}">${esc(l)}</span>`;
 
-function sigCard(s) {
+function sigCard(s, i = 0) {
   if (s.type === 'team') return `
-    <div class="sig">
+    <div class="sig" style="--i:${i}">
       <div class="sig-head"><div class="who"><b>${esc(s.label)}</b><span class="muted small">Mercato di squadra</span></div>${pill(s.level)}</div>
-      <div class="line">${esc(s.line)}</div>
+      <div class="line">${esc(s.line)} ${oddsChip(s.odds)}</div>
+      ${bars(s.series)}
       <div class="boxes">
         <div class="box"><div class="v">${s.hits}/${s.n}</div><div class="l">Campioni</div></div>
-        <div class="box"><div class="v">${fmt(s.expected)}</div><div class="l">Indice</div></div>
+        <div class="box"><div class="v">${num(s.expected)}</div><div class="l">Indice</div></div>
         <div class="box"><div class="v opp-${s.opp}">${esc(s.opp)}</div><div class="l">Incrocio</div></div>
         <div class="box"><div class="v">${Math.round(s.r * 100)}%</div><div class="l">Frequenza</div></div>
       </div>
       <div class="sig-foot"><span class="small muted">${esc(s.text)}</span>${addBtn(s)}</div>
     </div>`;
   return `
-    <div class="sig">
+    <div class="sig" style="--i:${i}">
       <div class="sig-head">
         <img class="ph" src="${safeUrl(s.player.photo)}" alt="" loading="lazy">
         <div class="who"><b>${esc(s.player.name)}</b><span class="muted small">${esc(s.team)} · ${esc(roleName(s.player.pos))}</span></div>
         ${pill(s.level)}
       </div>
-      <div class="line">${esc(s.market)} ${s.k}+</div>
+      <div class="line">${esc(s.market)} ${s.k}+ ${oddsChip(s.odds)}</div>
+      ${bars(s.series, s.k)}
       <div class="boxes">
         <div class="box"><div class="v">${s.hits}/${s.n}</div><div class="l">Ultime ${s.n}</div></div>
         <div class="box"><div class="v">${s.venue.n ? `${s.venue.hits}/${s.venue.n}` : '–'}</div><div class="l">${esc(s.venue.label)}</div></div>
-        <div class="box"><div class="v">${fmt(s.avg)}</div><div class="l">Media · ${s.avgMin}'</div></div>
-        <div class="box"><div class="v opp-${s.opp}">${fmt(s.oppValue)}</div><div class="l">Avversario</div></div>
+        <div class="box"><div class="v">${num(s.avg)}</div><div class="l">Media · ${s.avgMin}'</div></div>
+        <div class="box"><div class="v opp-${s.opp}">${num(s.oppValue)}</div><div class="l">Avversario</div></div>
       </div>
       <div class="small">${esc(s.text)}</div>
       <div class="sig-foot"><span class="small muted">Titolarità: <b>${esc(s.tit.label)}</b> (${s.tit.s5}/${s.tit.last5} ultime)</span>${addBtn(s)}</div>
@@ -220,7 +230,7 @@ function renderAnalysis() {
   const when = new Date(fx.fixture.date).toLocaleString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' });
   const section = (title, items, empty, note = '') => `
     <h3 class="section-title">${title}</h3>${note}
-    ${items.length ? `<div class="grid">${items.map(sigCard).join('')}</div>` : `<p class="muted">${empty}</p>`}`;
+    ${(items = applyFilters(items)).length ? `<div class="grid">${items.map((x, i) => sigCard(x, i)).join('')}</div>` : `<p class="muted">${empty}</p>`}`;
 
   view.innerHTML = `
     <button class="ghost" id="back">← Partite</button>
@@ -232,6 +242,8 @@ function renderAnalysis() {
         <div><img src="${safeUrl(fx.teams.away.logo)}" alt=""><div>${esc(fx.teams.away.name)}</div></div>
       </div>
     </div>
+    ${controlsHtml([...Object.values(PLAYER_MARKETS).map(m => m.label), 'Squadra'])}
+    <p class="small muted">Quota stimata dai dati (≈): le giocate sotto la quota minima sono nascoste e la soglia sale da sola. Non è la quota reale del bookmaker.</p>
     ${res.warnings.map(w => `<div class="warn">⚠ ${esc(w)} Livelli da prendere con più cautela.</div>`).join('')}
     <div class="warn">Titolarità stimata dalla continuità nelle ultime 5 gare: non tiene conto di infortuni, squalifiche o turnover annunciati. Controlla le probabili formazioni e poi le ufficiali.</div>
 
@@ -257,8 +269,8 @@ function renderAnalysis() {
     <h3 class="section-title">🔗 C · Abbinamenti possibili</h3>
     ${res.combos.length ? `<div class="grid">${res.combos.map((c, i) => `
       <div class="sig combo"><b>Doppia ${i + 1}</b>
-        <div>• ${esc(label(c.a))} ${pill(c.a.level)}</div>
-        <div>• ${esc(label(c.b))} ${pill(c.b.level)}</div>
+        <div>• ${esc(label(c.a))} ${oddsChip(c.a.odds)} ${pill(c.a.level)}</div>
+        <div>• ${esc(label(c.b))} ${oddsChip(c.b.odds)} ${pill(c.b.level)}</div>
         ${c.notes.map(n => `<div class="small" style="color:var(--int)">⚠ ${esc(n)}</div>`).join('')}
       </div>`).join('')}</div>
       <p class="small muted">Due selezioni affidabili non rendono automaticamente la doppia più sicura di una singola. Per combinare partite diverse usa il pulsante "+ Selezione".</p>`
@@ -268,6 +280,8 @@ function renderAnalysis() {
 
   $('#back').onclick = goHome;
   view.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => toggleBasket(b.dataset.add)));
+  bindControls(view, { onOdds: () => { recompute(); renderAnalysis(); }, onFilter: renderAnalysis });
+  countUp(view);
 }
 
 const label = s => s.type === 'player' ? `${s.player.name} — ${s.market} ${s.k}+` : `${s.label} — ${s.line}`;

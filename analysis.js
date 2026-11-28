@@ -1,6 +1,8 @@
 // Motore di analisi: applica il metodo "Football Analytics" ai dati di API-Football.
 // Nessun numero viene inventato: tutto deriva dalle partite scaricate.
 
+import { estimate, poissonAtLeast, normalAtLeast, sdOf } from './prob.js';
+
 export const LEVELS = { INT: 'Interessante', F: 'Forte', MF: 'Molto forte' };
 const LEVEL_W = { Interessante: 1, Forte: 2, 'Molto forte': 3 };
 
@@ -14,7 +16,7 @@ export const TEAM_METRICS = {
 
 // Mercati individuali: metrica squadra avversaria da incrociare
 export const PLAYER_MARKETS = {
-  shots:   { label: 'Tiri totali',    ks: [1, 2, 3, 4, 5], opp: ['conc', 'shots'],   oppText: v => `L'avversario concede ${v} tiri a gara` },
+  shots:   { label: 'Tiri totali',    ks: [1, 2, 3, 4, 5, 6], opp: ['conc', 'shots'],   oppText: v => `L'avversario concede ${v} tiri a gara` },
   sot:     { label: 'Tiri in porta',  ks: [1, 2, 3],       opp: ['conc', 'sot'],     oppText: v => `L'avversario concede ${v} tiri in porta a gara` },
   foulsC:  { label: 'Falli commessi', ks: [1, 2, 3],       opp: ['conc', 'fouls'],   oppText: v => `L'avversario subisce ${v} falli a gara` },
   foulsD:  { label: 'Falli subiti',   ks: [1, 2, 3, 4],    opp: ['made', 'fouls'],   oppText: v => `L'avversario commette ${v} falli a gara` },
@@ -97,40 +99,44 @@ function gradeOpp(value, baseline) {
 // ---------- Mercati di squadra ----------
 function teamMarkets(ctx) {
   const out = [];
-  const { A, B, names } = ctx;
+  const { A, B, names, minOdds } = ctx;
   const add = (label, samples, expected) => {
     const n = samples.length;
     if (n < 8) return;
     const max = Math.max(...samples);
-    // Over prudente: soglia più alta con frequenza >= 80%
-    let over = null;
-    for (let k = 1; k <= max; k++) {
+    const sd = sdOf(samples);
+    // Over: la soglia più probabile che abbia frequenza >= 80% e quota stimata >= minima
+    for (let k = 2; k <= max; k++) {
       const hits = samples.filter(v => v >= k).length;
-      if (hits / n >= 0.8) over = { k, hits };
+      if (hits / n < 0.8) break;
+      const est = estimate(hits, n, normalAtLeast(expected, sd, k));
+      if (est.odds >= minOdds) {
+        const margin = Math.max(1, k * 0.15);
+        const opp = expected >= k + margin ? 'favorevole' : expected < k ? 'sfavorevole' : 'neutro';
+        out.push(mkTeam(label, `Almeno ${k}`, hits, n, expected, opp, est, samples.map(v => v >= k)));
+        break;
+      }
     }
-    if (over && over.k >= 2) {
-      const margin = Math.max(1, over.k * 0.15);
-      const opp = expected >= over.k + margin ? 'favorevole' : expected < over.k ? 'sfavorevole' : 'neutro';
-      out.push(mkTeam(label, `Almeno ${over.k}`, over.hits, n, expected, opp));
-    }
-    // Under prudente: soglia più bassa con frequenza >= 80%
-    for (let u = 0; u <= max; u++) {
+    // Under: la soglia più probabile con frequenza >= 80% e quota stimata >= minima
+    for (let u = max; u >= 0; u--) {
       const hits = samples.filter(v => v <= u).length;
-      if (hits / n >= 0.8) {
+      if (hits / n < 0.8) break;
+      const est = estimate(hits, n, 1 - normalAtLeast(expected, sd, u + 1));
+      if (est.odds >= minOdds) {
         const margin = Math.max(1, u * 0.15);
         const opp = expected <= u - margin ? 'favorevole' : expected > u ? 'sfavorevole' : 'neutro';
-        out.push(mkTeam(label, `Massimo ${u}`, hits, n, expected, opp));
+        out.push(mkTeam(label, `Massimo ${u}`, hits, n, expected, opp, est, samples.map(v => v <= u)));
         break;
       }
     }
   };
-  const mkTeam = (label, line, hits, n, expected, opp) => {
+  const mkTeam = (label, line, hits, n, expected, opp, est, series) => {
     const r = hits / n;
     let level = r >= 0.8 ? LEVELS.F : LEVELS.INT;
     if (r >= 0.85 && n >= 16 && opp === 'favorevole') level = LEVELS.MF;
     if (opp === 'sfavorevole') level = LEVELS.INT;
     return {
-      type: 'team', label, line, hits, n, r, expected: r1(expected), opp, level,
+      type: 'team', label, line, hits, n, r, expected: r1(expected), opp, level, odds: est.odds, p: est.p, series,
       text: `${hits}/${n} nei campioni incrociati. Indice incrociato ${String(r1(expected)).replace(".", ",")}.`,
     };
   };
@@ -173,6 +179,7 @@ function titolarita(pl, teamMatches) {
 
 function playerSignals(ctx, side) {
   const { fixtures, teamId, oppSum, base, isHomeNext, teamName } = side;
+  const { minOdds } = ctx;
   const { pool, teamMatches } = playerPool(teamId, fixtures);
   const main = [], aggressive = [], uncertain = [], profiles = [];
 
@@ -186,7 +193,9 @@ function playerSignals(ctx, side) {
     const prof = { ...pl, tit, n, avgMin, team: teamName, avg: {} };
 
     for (const [m, def] of Object.entries(PLAYER_MARKETS)) {
-      const avg = r1(mean(starts.map(a => a[m])));
+      const rawAvg = mean(starts.map(a => a[m]));
+      const avg = r1(rawAvg);
+      const series = starts.map(a => a[m]).reverse();
       prof.avg[m] = avg;
       const [blk, metric] = def.opp;
       const oppValue = oppSum.l10[blk][metric];
@@ -199,6 +208,7 @@ function playerSignals(ctx, side) {
         const h5 = f5.filter(a => a[m] >= k).length;
         const vh = venueApps.filter(a => a[m] >= k).length;
         const r = hits / n;
+        const est = estimate(hits, n, poissonAtLeast(rawAvg, k));
         let level = null;
         if (r >= 0.9 && n >= 8 && h5 >= Math.min(4, f5.length) && avgMin >= 70 &&
             (venueApps.length < 3 || vh / venueApps.length >= 0.75)) level = LEVELS.MF;
@@ -210,13 +220,13 @@ function playerSignals(ctx, side) {
           type: 'player', player: { id: pl.id, name: pl.name, photo: pl.photo, pos: pl.pos }, team: teamName,
           market: def.label, mkey: m, k, hits, n, r, h5, n5: f5.length,
           venue: { hits: vh, n: venueApps.length, label: isHomeNext ? 'in casa' : 'in trasferta' },
-          avg, avgMin, oppValue, opp, oppText: def.oppText(oppValue), tit, level,
+          avg, avgMin, oppValue, opp, oppText: def.oppText(oppValue), tit, level, odds: est.odds, p: est.p, series,
         };
       });
 
-      // Soglia prudente: la più alta con livello almeno Forte
-      const strong = evals.filter(e => e.level === LEVELS.F || e.level === LEVELS.MF);
-      const prudent = strong.length ? strong[strong.length - 1] : null;
+      // Soglia prudente: la più affidabile con livello almeno Forte e quota stimata >= minima
+      const strong = evals.filter(e => (e.level === LEVELS.F || e.level === LEVELS.MF) && e.odds >= minOdds);
+      const prudent = strong.length ? strong[0] : null;
       if (prudent) {
         const sig = { ...prudent, text: explain(prudent) };
         if (tit.ok) main.push(sig);
@@ -224,7 +234,7 @@ function playerSignals(ctx, side) {
       }
       // Soglia aggressiva: prima linea superiore con frequenza >= 60%
       if (tit.ok) {
-        const above = evals.filter(e => (!prudent || e.k > prudent.k) && e.k >= 2 && e.r >= 0.6 && n >= 6 && e.opp !== 'sfavorevole');
+        const above = evals.filter(e => (!prudent || e.k > prudent.k) && e.k >= 2 && e.r >= 0.6 && n >= 6 && e.opp !== 'sfavorevole' && e.odds >= minOdds);
         if (above.length) {
           const a = above[0];
           const level = a.r >= 0.7 && a.opp === 'favorevole' ? LEVELS.F : LEVELS.INT;
@@ -292,7 +302,7 @@ function combos(signals) {
 export const sigKey = s => s.type === 'player' ? `${s.player.id}-${s.mkey}-${s.k}` : `${s.label}-${s.line}`;
 
 // ---------- Analisi completa ----------
-export function analyzeMatch({ fixture, homeFixtures, awayFixtures }) {
+export function analyzeMatch({ fixture, homeFixtures, awayFixtures, minOdds = 1.2 }) {
   const hId = fixture.teams.home.id, aId = fixture.teams.away.id;
   const names = { A: fixture.teams.home.name, B: fixture.teams.away.name };
   const A = summarize(teamRecords(hId, homeFixtures));
@@ -306,7 +316,7 @@ export function analyzeMatch({ fixture, homeFixtures, awayFixtures }) {
     cross[m] = { A: r1((A.l10.made[m] + B.l10.conc[m]) / 2), B: r1((B.l10.made[m] + A.l10.conc[m]) / 2) };
   }
 
-  const ctx = { A, B, names };
+  const ctx = { A, B, names, minOdds };
   const pA = playerSignals(ctx, { fixtures: homeFixtures, teamId: hId, oppSum: B, base, isHomeNext: true, teamName: names.A });
   const pB = playerSignals(ctx, { fixtures: awayFixtures, teamId: aId, oppSum: A, base, isHomeNext: false, teamName: names.B });
 

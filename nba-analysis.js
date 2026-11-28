@@ -1,6 +1,8 @@
 // Motore di analisi NBA: stesso metodo del calcio (frequenze, incroci, soglie prudenti).
 // Tutti i numeri derivano dalle partite scaricate da API-NBA.
 
+import { estimate, normalAtLeast, sdOf } from './prob.js';
+
 const LEVELS = { INT: 'Interessante', F: 'Forte', MF: 'Molto forte' };
 const LEVEL_W = { Interessante: 1, Forte: 2, 'Molto forte': 3 };
 const mean = a => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
@@ -53,7 +55,7 @@ function gradeOpp(value, base) {
   return q >= 1.02 ? 'favorevole' : q <= 0.97 ? 'sfavorevole' : 'neutro';
 }
 
-function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNext }) {
+function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNext, minOdds }) {
   const gIds = games.map(g => g.id);
   const gIdx = new Map(gIds.map((id, i) => [id, i]));
   const homeOf = new Map(games.map(g => [g.id, g.teams.home.id === teamId]));
@@ -79,7 +81,9 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
 
     for (const [m, def] of Object.entries(NBA_MARKETS)) {
       const vals = apps.map(def.get);
-      const avg = r1(mean(vals));
+      const rawAvg = mean(vals), sd = sdOf(vals);
+      const avg = r1(rawAvg);
+      const series = vals.slice(0, 10).reverse();
       const max = Math.max(...vals);
       const opp = def.opp ? gradeOpp(oppSum.l10.allowed, base) : 'n.d.';
       const venue = apps.filter(a => a.isHome === isHomeNext);
@@ -89,6 +93,7 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
         const h5 = f5.filter(a => def.get(a) >= k).length;
         const vh = venue.filter(a => def.get(a) >= k).length;
         const r = hits / n;
+        const est = estimate(hits, n, normalAtLeast(rawAvg, sd, k));
         let level = null;
         if (r >= 0.9 && n >= 8 && h5 >= Math.min(4, f5.length) && avgMin >= 28 && (venue.length < 3 || vh / venue.length >= 0.75)) level = LEVELS.MF;
         else if (r >= 0.8 && n >= 6) level = LEVELS.F;
@@ -99,14 +104,14 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
           type: 'player', player: { id: p.id, name: p.name, pos: p.pos }, team: teamName,
           market: def.label, mkey: m, k, hits, n, r, h5, n5: f5.length,
           venue: { hits: vh, n: venue.length, label: isHomeNext ? 'in casa' : 'in trasferta' },
-          avg, avgMin, opp, oppValue: def.opp ? oppSum.l10.allowed : null, tit, level,
+          avg, avgMin, opp, oppValue: def.opp ? oppSum.l10.allowed : null, tit, level, odds: est.odds, p: est.p, series,
         };
       };
       let prudent = null, aggr = null;
       for (let k = def.min; k <= max; k++) {
         const e = ev(k);
-        if (e.r >= 0.8 && (e.level === LEVELS.F || e.level === LEVELS.MF)) prudent = e;
-        if (e.r >= 0.6 && n >= 6) aggr = e;
+        if (!prudent && e.r >= 0.8 && (e.level === LEVELS.F || e.level === LEVELS.MF) && e.odds >= minOdds) prudent = e;
+        if (e.r >= 0.6 && n >= 6 && e.odds >= minOdds) aggr = e;
       }
       if (prudent) {
         const sig = { ...prudent, text: explain(prudent) };
@@ -126,30 +131,37 @@ function explain(s) {
   return `${s.hits}/${s.n} nelle ultime gare (${s.h5}/${s.n5} nelle ultime 5). Media ${fmt(s.avg)} in ${s.avgMin}'.${v}${o} Minutaggio ${s.tit.label}.`;
 }
 
-function teamMarkets(A, B, names) {
+function teamMarkets(A, B, names, minOdds) {
   const out = [];
   const add = (label, samples, expected) => {
     const n = samples.length;
     if (n < 8) return;
+    const sd = sdOf(samples);
     const lo = Math.floor(Math.min(...samples)), hi = Math.ceil(Math.max(...samples));
-    let over = null;
     for (let L = lo; L <= hi; L++) {
-      const line = L + 0.5;
-      const hits = samples.filter(v => v > line).length;
-      if (hits / n >= 0.8) over = { line, hits };
+      const line = L + 0.5, hits = samples.filter(v => v > line).length;
+      if (hits / n < 0.8) break;
+      const est = estimate(hits, n, normalAtLeast(expected, sd, L + 1));
+      if (est.odds >= minOdds) {
+        out.push(mk(label, `Over ${fmt(line)}`, hits, n, expected, expected >= line + 4 ? 'favorevole' : expected < line ? 'sfavorevole' : 'neutro', est, samples.map(v => v > line)));
+        break;
+      }
     }
-    if (over) out.push(mk(label, `Over ${fmt(over.line)}`, over.hits, n, expected, expected >= over.line + 4 ? 'favorevole' : expected < over.line ? 'sfavorevole' : 'neutro'));
-    for (let L = lo; L <= hi; L++) {
-      const line = L + 0.5;
-      const hits = samples.filter(v => v < line).length;
-      if (hits / n >= 0.8) { out.push(mk(label, `Under ${fmt(line)}`, hits, n, expected, expected <= line - 4 ? 'favorevole' : expected > line ? 'sfavorevole' : 'neutro')); break; }
+    for (let L = hi; L >= lo; L--) {
+      const line = L + 0.5, hits = samples.filter(v => v < line).length;
+      if (hits / n < 0.8) break;
+      const est = estimate(hits, n, 1 - normalAtLeast(expected, sd, L + 1));
+      if (est.odds >= minOdds) {
+        out.push(mk(label, `Under ${fmt(line)}`, hits, n, expected, expected <= line - 4 ? 'favorevole' : expected > line ? 'sfavorevole' : 'neutro', est, samples.map(v => v < line)));
+        break;
+      }
     }
   };
-  const mk = (label, line, hits, n, expected, opp) => {
+  const mk = (label, line, hits, n, expected, opp, est, series) => {
     const r = hits / n;
     let level = r >= 0.85 && n >= 16 && opp === 'favorevole' ? LEVELS.MF : LEVELS.F;
     if (opp === 'sfavorevole') level = LEVELS.INT;
-    return { type: 'team', label, line, hits, n, r, expected: r1(expected), opp, level,
+    return { type: 'team', label, line, hits, n, r, expected: r1(expected), opp, level, odds: est.odds, p: est.p, series,
       text: `${hits}/${n} nei campioni incrociati. Indice incrociato ${fmt(expected)}.` };
   };
   const a10 = A.recs.slice(0, 10), b10 = B.recs.slice(0, 10);
@@ -188,17 +200,17 @@ function combos(signals) {
   return out;
 }
 
-export function analyzeNba({ game, homeGames, awayGames, homeStats, awayStats }) {
+export function analyzeNba({ game, homeGames, awayGames, homeStats, awayStats, minOdds = 1.2 }) {
   const hId = game.teams.home.id, aId = game.teams.visitors.id;
   const names = { A: game.teams.home.name, B: game.teams.visitors.name };
   const A = summarize(teamRecords(hId, homeGames));
   const B = summarize(teamRecords(aId, awayGames));
   const base = mean([A.l10.scored, A.l10.allowed, B.l10.scored, B.l10.allowed]);
-  const pA = playerSignals({ teamId: hId, teamName: names.A, games: homeGames, stats: homeStats, oppSum: B, base, isHomeNext: true });
-  const pB = playerSignals({ teamId: aId, teamName: names.B, games: awayGames, stats: awayStats, oppSum: A, base, isHomeNext: false });
+  const pA = playerSignals({ teamId: hId, teamName: names.A, games: homeGames, stats: homeStats, oppSum: B, base, isHomeNext: true, minOdds });
+  const pB = playerSignals({ teamId: aId, teamName: names.B, games: awayGames, stats: awayStats, oppSum: A, base, isHomeNext: false, minOdds });
   const sortSig = (x, y) => LEVEL_W[y.level] - LEVEL_W[x.level] || y.r - x.r || y.n - x.n;
   const main = [...pA.main, ...pB.main].sort(sortSig).slice(0, 12);
-  const team = teamMarkets(A, B, names).sort(sortSig);
+  const team = teamMarkets(A, B, names, minOdds).sort(sortSig);
   const warnings = [];
   if (A.recs.length < 8) warnings.push(`${names.A}: solo ${A.recs.length} partite disponibili.`);
   if (B.recs.length < 8) warnings.push(`${names.B}: solo ${B.recs.length} partite disponibili.`);
