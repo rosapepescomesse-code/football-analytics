@@ -22,11 +22,14 @@ export default async function handler(req, res) {
     const remaining = r.headers.get('x-ratelimit-requests-remaining');
     if (remaining != null) res.setHeader('x-quota-remaining', remaining);
 
-    // Cache: le partite concluse non cambiano, gli elenchi sì.
+    // Gli errori non vanno mai tenuti in memoria (es. piano appena attivato).
+    const e = body && body.errors;
+    const hasErr = !r.ok || (e && (Array.isArray(e) ? e.length : Object.keys(e).length));
     let maxAge = 600;
     if (query.ids) maxAge = 86400;
     else if (query.team) maxAge = 3600;
-    res.setHeader('Cache-Control', pass ? `private, max-age=${maxAge}` : `s-maxage=${maxAge}, stale-while-revalidate=300`);
+    res.setHeader('Cache-Control', hasErr ? 'no-store'
+      : pass ? `private, max-age=${maxAge}` : `s-maxage=${maxAge}, stale-while-revalidate=300`);
     return res.status(r.status).json(body);
   } catch (e) {
     return res.status(502).json({ error: 'API-Football non raggiungibile: ' + e.message });

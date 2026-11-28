@@ -21,8 +21,14 @@ export default async function handler(req, res) {
     const body = await r.json();
     const remaining = r.headers.get('x-ratelimit-requests-remaining');
     if (remaining != null) res.setHeader('x-quota-remaining', remaining);
-    const maxAge = query.team ? 3600 : 600;
-    res.setHeader('Cache-Control', pass ? `private, max-age=${maxAge}` : `s-maxage=${maxAge}, stale-while-revalidate=300`);
+    // Gli errori non vanno mai tenuti in memoria (es. piano appena attivato).
+    const e = body && body.errors;
+    const hasErr = !r.ok || (e && (Array.isArray(e) ? e.length : Object.keys(e).length));
+    let maxAge = 600;
+    if (query.ids) maxAge = 86400;
+    else if (query.team) maxAge = 3600;
+    res.setHeader('Cache-Control', hasErr ? 'no-store'
+      : pass ? `private, max-age=${maxAge}` : `s-maxage=${maxAge}, stale-while-revalidate=300`);
     return res.status(r.status).json(body);
   } catch (e) {
     return res.status(502).json({ error: 'API-NBA non raggiungibile: ' + e.message });
