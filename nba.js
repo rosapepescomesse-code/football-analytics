@@ -83,12 +83,32 @@ async function lastGames(teamId, game) {
   return { games: list.slice(0, 10), stats };
 }
 
+// Box score completo di una partita (entrambe le squadre): serve a sapere cosa concede una difesa per ruolo
+async function gameRows(gid) {
+  const k = 'nba-g-' + gid;
+  let rows = store.get(k);
+  if (!rows) { rows = compactStats(await api('players/statistics', { game: gid })); store.set(k, rows, 30 * 86400e3); }
+  return rows;
+}
+async function boxScores(games, log) {
+  const out = [];
+  const todo = games.filter(g => !store.get('nba-g-' + g.id)).length;
+  if (todo) log(`scarico ${todo} box score per la difesa per ruolo…`);
+  for (let i = 0; i < games.length; i += 4) {
+    const chunk = await Promise.all(games.slice(i, i + 4).map(g => gameRows(g.id).catch(() => [])));
+    chunk.forEach(r => out.push(...r));
+  }
+  return out;
+}
+
 async function loadData(g, log = () => {}) {
-  log(`scarico partite e box score di ${g.teams.home.name}…`);
+  log(`scarico partite e statistiche di ${g.teams.home.name}…`);
   const h = await lastGames(g.teams.home.id, g);
-  log(`scarico partite e box score di ${g.teams.visitors.name}…`);
+  log(`scarico partite e statistiche di ${g.teams.visitors.name}…`);
   const a = await lastGames(g.teams.visitors.id, g);
-  return { game: g, homeGames: h.games, awayGames: a.games, homeStats: h.stats, awayStats: a.stats };
+  const homeOppRows = await boxScores(h.games, log);
+  const awayOppRows = await boxScores(a.games, log);
+  return { game: g, homeGames: h.games, awayGames: a.games, homeStats: h.stats, awayStats: a.stats, homeOppRows, awayOppRows };
 }
 
 // ---------- Studio ----------
@@ -150,7 +170,7 @@ function card(s, i = 0, g = current.g, tag = '') {
     <div class="sig" style="--i:${i}">${head}
       <div class="sig-head clickable" data-detail="${esc(key)}" title="Tocca per le ultime 10 partite">
         <img class="ph" src="${safeUrl(logo)}" alt="" style="object-fit:contain;padding:4px">
-        <div class="who"><b>${esc(s.player.name)} <span class="info">ⓘ</span></b><span class="muted small">${esc(s.team)}${s.player.pos ? ' · ' + esc(s.player.pos) : ''}</span></div>
+        <div class="who"><b>${esc(s.player.name)} <span class="info">ⓘ</span></b><span class="muted small">${esc(s.team)} · ${({ G: 'Guardia', F: 'Ala', C: 'Centro' })[s.role] || 'ruolo n.d.'}</span></div>
         ${pill(s.level, s.score)}
       </div>
       <div class="line">${esc(s.market)} ${s.k}+ ${oddsChip(s.odds)}</div>
@@ -160,7 +180,7 @@ function card(s, i = 0, g = current.g, tag = '') {
         <div class="box"><div class="v">${s.hits}/${s.n}</div><div class="l">Ultime ${s.n}</div></div>
         <div class="box"><div class="v">${s.venue.n ? `${s.venue.hits}/${s.venue.n}` : '–'}</div><div class="l">${esc(s.venue.label)}</div></div>
         <div class="box"><div class="v">${num(s.avg)}</div><div class="l">Media · ${s.avgMin}'</div></div>
-        <div class="box"><div class="v opp-${s.opp}">${s.oppValue != null ? num(s.oppValue) : 'n.d.'}</div><div class="l">Avversario</div></div>
+        <div class="box"><div class="v opp-${s.opp}">${s.oppValue != null ? num(s.oppValue) : 'n.d.'}</div><div class="l">Concede ruolo</div></div>
       </div>
       <div class="small">${esc(s.text)}</div>
       <div class="sig-foot"><span class="small muted">Minutaggio: <b>${esc(s.tit.label)}</b> (${s.tit.s5}/${s.tit.last5} gare da 24'+)</span>${addBtn(key)}</div>
@@ -226,7 +246,7 @@ function render(recalc) {
         ${c.notes.map(n => `<div class="small" style="color:var(--int)">⚠ ${esc(n)}</div>`).join('')}
       </div>`).join('')}</div>` : '<p class="muted">Servono almeno due segnali solidi per proporre abbinamenti.</p>'}
 
-    <div class="disclaimer">Dati: API-NBA. Per rimbalzi, assist e triple l'API non fornisce i dati concessi dagli avversari, quindi questi mercati non hanno fattori di contesto e non arrivano a "Top". Frequenze storiche ≠ probabilità reali.</div>`;
+    <div class="disclaimer">Dati: API-NBA. Avversario = quanto concede la difesa ai giocatori dello stesso ruolo (guardie, ali, centri) nelle sue ultime 10 partite. Indice = se l'avversaria concede più punti di quanti la squadra ne segna di solito. Frequenze storiche ≠ probabilità reali.</div>`;
   $('#back').onclick = goHome;
   bindCards($('#analysis'), r => render(r));
 }

@@ -13,12 +13,55 @@ const fmt = v => String(r1(v)).replace('.', ',');
 export const isFinished = g => g.status?.short === 3 || g.status?.long === 'Finished';
 
 export const NBA_MARKETS = {
-  points: { label: 'Punti', min: 5, get: s => s.points, opp: true },
-  reb:    { label: 'Rimbalzi', min: 2, get: s => s.reb },
-  ast:    { label: 'Assist', min: 2, get: s => s.ast },
-  tpm:    { label: 'Triple segnate', min: 1, get: s => s.tpm },
-  pra:    { label: 'Punti+Rimbalzi+Assist', min: 10, get: s => s.points + s.reb + s.ast, opp: true },
+  points: { label: 'Punti', min: 5, get: s => s.points, unit: 'punti' },
+  reb:    { label: 'Rimbalzi', min: 2, get: s => s.reb, unit: 'rimbalzi' },
+  ast:    { label: 'Assist', min: 2, get: s => s.ast, unit: 'assist' },
+  tpm:    { label: 'Triple segnate', min: 1, get: s => s.tpm, unit: 'triple' },
+  pra:    { label: 'Punti+Rimbalzi+Assist', min: 10, get: s => s.points + s.reb + s.ast, unit: 'PRA' },
 };
+
+// Ruolo: G = guardie, F = ali, C = centri
+export const bucketOf = pos => {
+  const p = String(pos || '').toUpperCase();
+  if (!p) return null;
+  if (p.startsWith('C')) return 'C';
+  if (p.startsWith('PG') || p.startsWith('SG') || p.startsWith('G')) return 'G';
+  if (p.startsWith('SF') || p.startsWith('PF') || p.startsWith('F')) return 'F';
+  return null;
+};
+const BUCKET_NAME = { G: 'alle guardie', F: 'alle ali', C: 'ai centri' };
+
+// Ruolo ricavato dalle statistiche quando API-NBA non lo indica (rimbalzi e assist ogni 36 minuti)
+function bucketFromStats(rows) {
+  const l = rows.filter(r => r.min >= 10);
+  if (!l.length) return null;
+  const min = l.reduce((s, r) => s + r.min, 0);
+  const reb36 = l.reduce((s, r) => s + r.reb, 0) / min * 36;
+  const ast36 = l.reduce((s, r) => s + r.ast, 0) / min * 36;
+  if (reb36 >= 10 && ast36 < 4.5) return 'C';
+  if (ast36 >= 5.5 || ast36 >= reb36 * 0.9) return 'G';
+  return 'F';
+}
+
+// Mappa giocatore -> ruolo: prima il ruolo dichiarato più frequente, altrimenti quello ricavato dalle statistiche
+export function roleMap(rows) {
+  const by = new Map();
+  for (const r of rows) { if (!by.has(r.pid)) by.set(r.pid, []); by.get(r.pid).push(r); }
+  const out = new Map();
+  for (const [pid, l] of by) {
+    const cnt = {};
+    for (const r of l) { const b = bucketOf(r.pos); if (b) cnt[b] = (cnt[b] || 0) + 1; }
+    const declared = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0]?.[0];
+    out.set(pid, declared || bucketFromStats(l));
+  }
+  return out;
+}
+
+// Quanto concede una squadra ai giocatori di un ruolo (media per giocatore con 20'+ in campo)
+function allowedTo(rows, bucket, get, roles) {
+  const l = rows.filter(r => r.min >= 20 && roles.get(r.pid) === bucket);
+  return l.length >= 6 ? mean(l.map(get)) : null;
+}
 
 const parseMin = m => {
   if (m == null) return 0;
@@ -54,8 +97,9 @@ function gradeOpp(value, base) {
   const q = value / base;
   return q >= 1.02 ? 'favorevole' : q <= 0.97 ? 'sfavorevole' : 'neutro';
 }
+const gradeRel = (v, b, up, down) => (v == null || !b ? null : v / b >= up ? 'favorevole' : v / b <= down ? 'sfavorevole' : 'neutro');
 
-function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNext, minOdds, crossOwn }) {
+function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNext, minOdds, crossOwn, ownScored, oppRows, pool, roles }) {
   const gIds = games.map(g => g.id);
   const gIdx = new Map(gIds.map((id, i) => [id, i]));
   const homeOf = new Map(games.map(g => [g.id, g.teams.home.id === teamId]));
@@ -80,6 +124,9 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
     const tit = (s5 >= last5 - 1 && last5 >= 4 && playedLast)
       ? { label: 'stabile', ok: true, s5, last5 } : { label: 'incerto', ok: false, s5, last5 };
     const avgMin = Math.round(mean(apps.map(a => a.min)));
+    const bucket = roles.get(p.id) || null;
+    // Indice partita: l'avversaria concede più (o meno) di quanto questa squadra segna di solito?
+    const index = gradeRel(crossOwn, ownScored, 1.025, 0.975) || 'neutro';
     const games10 = apps.slice(0, 10).map(a => ({ date: dateOf.get(a.gid), opp: oppOf.get(a.gid), home: a.isHome, min: Math.round(a.min), points: a.points, reb: a.reb, ast: a.ast, tpm: a.tpm, pra: a.points + a.reb + a.ast }));
 
     for (const [m, def] of Object.entries(NBA_MARKETS)) {
@@ -88,8 +135,10 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
       const avg = r1(rawAvg);
       const series = vals.slice(0, 10).reverse();
       const max = Math.max(...vals);
-      const opp = def.opp ? gradeOpp(oppSum.l10.allowed, base) : 'n.d.';
-      const index = def.opp ? gradeOpp(crossOwn, base) : null;
+      // Avversario per ruolo: quanto concede ai giocatori dello stesso ruolo, rispetto alla media
+      const oppAllowed = bucket ? allowedTo(oppRows, bucket, def.get, roles) : null;
+      const poolAvg = bucket ? allowedTo(pool, bucket, def.get, roles) : null;
+      const opp = gradeRel(oppAllowed, poolAvg, 1.06, 0.94) || 'n.d.';
       const venue = apps.filter(a => a.isHome === isHomeNext);
       const ev = k => {
         const hits = vals.filter(v => v >= k).length;
@@ -103,7 +152,7 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
           type: 'player', player: { id: p.id, name: p.name, pos: p.pos }, team: teamName,
           market: def.label, mkey: m, k, hits, n, r, h5, n5: f5.length,
           venue: { hits: vh, n: venue.length, label: isHomeNext ? 'in casa' : 'in trasferta' },
-          avg, avgMin, opp, oppValue: def.opp ? oppSum.l10.allowed : null, tit, level: sc.level, score: sc.score, factors: sc.factors, odds: est.odds, p: est.p, series, games: games10,
+          avg, avgMin, opp, oppValue: oppAllowed != null ? r1(oppAllowed) : null, oppText: oppAllowed != null ? `L'avversario concede ${fmt(oppAllowed)} ${def.unit} ${BUCKET_NAME[bucket]} (media ${fmt(poolAvg)})` : null, tit, level: sc.level, score: sc.score, factors: sc.factors, odds: est.odds, p: est.p, series, games: games10, role: bucket,
         };
       };
       let prudent = null, aggr = null;
@@ -126,7 +175,7 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
 
 function explain(s) {
   const v = s.venue.n >= 3 ? ` ${s.venue.hits}/${s.venue.n} ${s.venue.label}.` : '';
-  const o = s.oppValue != null ? ` L'avversario concede ${fmt(s.oppValue)} punti a gara.` : ' Incrocio difensivo non disponibile per questo mercato.';
+  const o = s.oppText ? ` ${s.oppText}.` : ' Dati difensivi per ruolo non disponibili.';
   return `${s.hits}/${s.n} nelle ultime gare (${s.h5}/${s.n5} nelle ultime 5). Media ${fmt(s.avg)} in ${s.avgMin}'.${v}${o} Minutaggio ${s.tit.label}.`;
 }
 
@@ -201,14 +250,20 @@ function combos(signals) {
   return out;
 }
 
-export function analyzeNba({ game, homeGames, awayGames, homeStats, awayStats, minOdds = 1.2 }) {
+export function analyzeNba({ game, homeGames, awayGames, homeStats, awayStats, homeOppRows = [], awayOppRows = [], minOdds = 1.2 }) {
   const hId = game.teams.home.id, aId = game.teams.visitors.id;
   const names = { A: game.teams.home.name, B: game.teams.visitors.name };
   const A = summarize(teamRecords(hId, homeGames));
   const B = summarize(teamRecords(aId, awayGames));
   const base = mean([A.l10.scored, A.l10.allowed, B.l10.scored, B.l10.allowed]);
-  const pA = playerSignals({ teamId: hId, teamName: names.A, games: homeGames, stats: homeStats, oppSum: B, base, isHomeNext: true, minOdds, crossOwn: (A.l10.scored + B.l10.allowed) / 2 });
-  const pB = playerSignals({ teamId: aId, teamName: names.B, games: awayGames, stats: awayStats, oppSum: A, base, isHomeNext: false, minOdds, crossOwn: (B.l10.scored + A.l10.allowed) / 2 });
+  // Righe dei giocatori AVVERSARI nelle ultime partite di ciascuna squadra = cosa concede quella difesa
+  const gH = new Set(homeGames.map(g => g.id)), gA = new Set(awayGames.map(g => g.id));
+  const vsHome = homeOppRows.filter(r => gH.has(r.gid) && r.tid !== hId);
+  const vsAway = awayOppRows.filter(r => gA.has(r.gid) && r.tid !== aId);
+  const pool = [...vsHome, ...vsAway, ...homeOppRows.filter(r => r.tid === hId), ...awayOppRows.filter(r => r.tid === aId)];
+  const roles = roleMap([...homeStats, ...awayStats, ...homeOppRows, ...awayOppRows]);
+  const pA = playerSignals({ teamId: hId, teamName: names.A, games: homeGames, stats: homeStats, oppSum: B, base, isHomeNext: true, minOdds, crossOwn: (A.l10.scored + B.l10.allowed) / 2, ownScored: A.l10.scored, oppRows: vsAway, pool, roles });
+  const pB = playerSignals({ teamId: aId, teamName: names.B, games: awayGames, stats: awayStats, oppSum: A, base, isHomeNext: false, minOdds, crossOwn: (B.l10.scored + A.l10.allowed) / 2, ownScored: B.l10.scored, oppRows: vsHome, pool, roles });
   const sortSig = (x, y) => y.score - x.score || LEVEL_W[y.level] - LEVEL_W[x.level] || y.r - x.r;
   const main = [...pA.main, ...pB.main].sort(sortSig);
   const team = teamMarkets(A, B, names, minOdds).sort(sortSig);

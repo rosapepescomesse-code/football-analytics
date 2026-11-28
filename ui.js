@@ -179,6 +179,26 @@ export function gamesTable(games, cols, focus, k) {
   </table></div><p class="small muted">Dalla più recente alla più vecchia · 🏠 casa · ✈️ trasferta. Colonna evidenziata: il mercato della scheda (verde = soglia ${k}+ raggiunta).</p>`;
 }
 
+// ---------- Aggiornamento automatico ----------
+// Ogni volta che il sito/app torna in primo piano controlla se è uscita una versione nuova e si ricarica da solo.
+export const APP_VERSION = '7.2';
+async function checkUpdate() {
+  try {
+    const r = await fetch('/version.txt?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return;
+    const v = (await r.text()).trim();
+    if (v && v !== APP_VERSION && sessionStorage.getItem('fa-upd') !== v) {
+      sessionStorage.setItem('fa-upd', v);
+      if ('caches' in window) { for (const k of await caches.keys()) await caches.delete(k); }
+      location.reload();
+    }
+  } catch { /* offline */ }
+}
+if (typeof document !== 'undefined') {
+  checkUpdate();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate(); });
+}
+
 // ---------- App installabile (PWA) ----------
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && location.protocol === 'https:') {
   addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
