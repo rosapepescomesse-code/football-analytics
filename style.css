@@ -5,19 +5,21 @@
   --text: #e3f2ff; --muted: #7f93b2;
   --accent: #00e5ff; --accent2: #7c4dff; --glow: rgba(0, 229, 255, .45);
   --mf: #39ff88; --f: #00e5ff; --int: #ffd23f; --bad: #ff4d6d;
-  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --display: "Orbitron", "JetBrains Mono", system-ui, sans-serif;
+  --mono: "Rajdhani", system-ui, sans-serif;
+  --display: "Rajdhani", system-ui, sans-serif;
+  --gridline: rgba(0, 229, 255, .22);
 }
-body.nba { --accent: #ff8a3d; --accent2: #ff2e88; --glow: rgba(255, 138, 61, .45); --line: rgba(255, 138, 61, .16); --line2: rgba(255, 138, 61, .38); --f: #ff8a3d; }
+body.nba { --gridline: rgba(255, 138, 61, .22); --accent: #ff8a3d; --accent2: #ff2e88; --glow: rgba(255, 138, 61, .45); --line: rgba(255, 138, 61, .16); --line2: rgba(255, 138, 61, .38); --f: #ff8a3d; }
 
 * { box-sizing: border-box; }
 html { background: var(--bg); }
 body {
   margin: 0; min-height: 100vh; color: var(--text);
-  font: 15px/1.45 "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 500 16.5px/1.4 "Rajdhani", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   background:
-    radial-gradient(1200px 600px at 10% -10%, color-mix(in srgb, var(--accent2) 22%, transparent), transparent 60%),
-    radial-gradient(900px 500px at 100% 0%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 60%),
+    radial-gradient(1100px 650px at 5% -10%, color-mix(in srgb, var(--accent2) 38%, transparent), transparent 60%),
+    radial-gradient(900px 600px at 100% 5%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 60%),
+    radial-gradient(900px 500px at 50% 110%, color-mix(in srgb, var(--accent2) 22%, transparent), transparent 60%),
     linear-gradient(180deg, var(--bg2), var(--bg));
   background-attachment: fixed;
 }
@@ -25,18 +27,18 @@ body {
 body::before {
   content: ""; position: fixed; inset: -50%; z-index: -1; pointer-events: none;
   background-image:
-    linear-gradient(var(--line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--line) 1px, transparent 1px);
+    linear-gradient(var(--gridline) 1px, transparent 1px),
+    linear-gradient(90deg, var(--gridline) 1px, transparent 1px);
   background-size: 48px 48px;
   transform: perspective(700px) rotateX(55deg) translateY(-10%);
   mask-image: radial-gradient(ellipse at 50% 30%, #000 20%, transparent 70%);
-  animation: grid 14s linear infinite; opacity: .55;
+  animation: grid 14s linear infinite; opacity: .9;
 }
 @keyframes grid { to { background-position: 0 48px, 48px 0; } }
 /* linea di scansione */
 body::after {
   content: ""; position: fixed; left: 0; right: 0; height: 120px; top: -120px; z-index: -1; pointer-events: none;
-  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--accent) 8%, transparent), transparent);
+  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--accent) 14%, transparent), transparent);
   animation: scan 7s linear infinite;
 }
 @keyframes scan { to { top: 100vh; } }
@@ -199,3 +201,14 @@ tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
   .controls { gap: 10px; }
   .match-head { gap: 10px; } .match-head img { width: 44px; height: 44px; }
 }
+
+#bgfx { position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .75; }
+.more { display: block; margin: 12px auto 0; }
+.box .v { font-size: 18px; }
+.line { font-size: 18px; }
+.odds { font-size: 14.5px; }
+.small { font-size: 14px; }
+.box .l { font-size: 11.5px; }
+button { white-space: nowrap; }
+.box .l { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sig-foot > span { min-width: 0; }

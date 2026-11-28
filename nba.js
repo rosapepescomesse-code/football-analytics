@@ -1,5 +1,5 @@
 import { analyzeNba, compactStats, isFinished, sigKey, NBA_MARKETS } from './nba-analysis.js';
-import { getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip } from './ui.js';
+import { limit, resetExpanded, getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip } from './ui.js';
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -103,6 +103,7 @@ async function lastGames(teamId, game) {
 let current = null;
 
 async function study(g) {
+  resetExpanded();
   $('#picker').classList.add('hidden');
   const view = $('#analysis');
   view.classList.remove('hidden');
@@ -176,7 +177,7 @@ function render() {
   const { A, B, names } = res;
   const when = new Date(g.date).toLocaleString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' });
   const section = (t, items, empty, note = '') => `<h3 class="section-title">${t}</h3>${note}
-    ${(items = applyFilters(items)).length ? `<div class="grid">${items.map((x, i) => card(x, i)).join('')}</div>` : `<p class="muted">${empty}</p>`}`;
+    ${(items = applyFilters(items)).length ? (({ shown, more }) => `<div class="grid">${shown.map((x, i) => card(x, i)).join('')}</div>${more}`)(limit(t, items)) : `<p class="muted">${empty}</p>`}`;
   const row = (lbl, k) => `<tr><td>${lbl}</td>
     <td>${fmt(A.l10[k])}</td><td>${fmt(A.l5[k])}</td><td>${fmt(A.home[k])}</td>
     <td>${fmt(B.l10[k])}</td><td>${fmt(B.l5[k])}</td><td>${fmt(B.away[k])}</td></tr>`;

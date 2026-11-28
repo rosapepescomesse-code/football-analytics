@@ -37,7 +37,16 @@ export function controlsHtml(markets) {
   </div>`;
 }
 
+// ---------- "Mostra tutti" ----------
+const expanded = new Set();
+export const resetExpanded = () => expanded.clear();
+export function limit(key, items, max = 12) {
+  if (items.length <= max || expanded.has(key)) return { shown: items, more: '' };
+  return { shown: items.slice(0, max), more: `<button class="ghost more" data-more="${esc(key)}">Mostra tutti (${items.length})</button>` };
+}
+
 export function bindControls(root, { onOdds, onFilter }) {
+  root.querySelectorAll('[data-more]').forEach(b => b.addEventListener('click', () => { expanded.add(b.dataset.more); onFilter(); }));
   const inp = root.querySelector('#min-odds');
   if (inp) inp.addEventListener('change', () => {
     const v = Math.min(3, Math.max(1.01, parseFloat(String(inp.value).replace(',', '.')) || 1.2));
@@ -107,3 +116,40 @@ export function bars(series, k) {
 }
 
 export const oddsChip = o => (o ? `<span class="odds" title="Quota stimata dai dati, non la quota reale del bookmaker">≈ ${fmt2(o)}</span>` : '');
+
+// ---------- Sfondo animato: rete di punti luminosi ----------
+(function startBackground() {
+  if (typeof document === 'undefined' || document.getElementById('bgfx')) return;
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const c = document.createElement('canvas');
+  c.id = 'bgfx';
+  document.body.prepend(c);
+  const ctx = c.getContext('2d');
+  const color = getComputedStyle(document.body).getPropertyValue('--accent').trim() || '#00e5ff';
+  let W, H, pts;
+  const init = () => {
+    W = c.width = innerWidth; H = c.height = innerHeight;
+    const n = W < 600 ? 28 : 64;
+    pts = Array.from({ length: n }, () => ({ x: Math.random() * W, y: Math.random() * H, vx: (Math.random() - .5) * .35, vy: (Math.random() - .5) * .35 }));
+  };
+  init();
+  addEventListener('resize', init);
+  const tick = () => {
+    ctx.clearRect(0, 0, W, H);
+    for (const p of pts) {
+      p.x += p.vx; p.y += p.vy;
+      if (p.x < 0 || p.x > W) p.vx *= -1;
+      if (p.y < 0 || p.y > H) p.vy *= -1;
+    }
+    ctx.strokeStyle = color; ctx.fillStyle = color;
+    for (let i = 0; i < pts.length; i++) {
+      for (let j = i + 1; j < pts.length; j++) {
+        const dx = pts[i].x - pts[j].x, dy = pts[i].y - pts[j].y, d = Math.hypot(dx, dy);
+        if (d < 140) { ctx.globalAlpha = (1 - d / 140) * .35; ctx.beginPath(); ctx.moveTo(pts[i].x, pts[i].y); ctx.lineTo(pts[j].x, pts[j].y); ctx.stroke(); }
+      }
+      ctx.globalAlpha = .8; ctx.beginPath(); ctx.arc(pts[i].x, pts[i].y, 1.6, 0, Math.PI * 2); ctx.fill();
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+})();

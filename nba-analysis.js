@@ -140,7 +140,7 @@ function teamMarkets(A, B, names, minOdds) {
     const lo = Math.floor(Math.min(...samples)), hi = Math.ceil(Math.max(...samples));
     for (let L = lo; L <= hi; L++) {
       const line = L + 0.5, hits = samples.filter(v => v > line).length;
-      if (hits / n < 0.8) break;
+      if (hits / n < 0.7) break;
       const est = estimate(hits, n, normalAtLeast(expected, sd, L + 1));
       if (est.odds >= minOdds) {
         out.push(mk(label, `Over ${fmt(line)}`, hits, n, expected, expected >= line + 4 ? 'favorevole' : expected < line ? 'sfavorevole' : 'neutro', est, samples.map(v => v > line)));
@@ -149,7 +149,7 @@ function teamMarkets(A, B, names, minOdds) {
     }
     for (let L = hi; L >= lo; L--) {
       const line = L + 0.5, hits = samples.filter(v => v < line).length;
-      if (hits / n < 0.8) break;
+      if (hits / n < 0.7) break;
       const est = estimate(hits, n, 1 - normalAtLeast(expected, sd, L + 1));
       if (est.odds >= minOdds) {
         out.push(mk(label, `Under ${fmt(line)}`, hits, n, expected, expected <= line - 4 ? 'favorevole' : expected > line ? 'sfavorevole' : 'neutro', est, samples.map(v => v < line)));
@@ -159,7 +159,7 @@ function teamMarkets(A, B, names, minOdds) {
   };
   const mk = (label, line, hits, n, expected, opp, est, series) => {
     const r = hits / n;
-    let level = r >= 0.85 && n >= 16 && opp === 'favorevole' ? LEVELS.MF : LEVELS.F;
+    let level = r >= 0.85 && n >= 16 && opp === 'favorevole' ? LEVELS.MF : r >= 0.75 ? LEVELS.F : LEVELS.INT;
     if (opp === 'sfavorevole') level = LEVELS.INT;
     return { type: 'team', label, line, hits, n, r, expected: r1(expected), opp, level, odds: est.odds, p: est.p, series,
       text: `${hits}/${n} nei campioni incrociati. Indice incrociato ${fmt(expected)}.` };
@@ -209,7 +209,7 @@ export function analyzeNba({ game, homeGames, awayGames, homeStats, awayStats, m
   const pA = playerSignals({ teamId: hId, teamName: names.A, games: homeGames, stats: homeStats, oppSum: B, base, isHomeNext: true, minOdds });
   const pB = playerSignals({ teamId: aId, teamName: names.B, games: awayGames, stats: awayStats, oppSum: A, base, isHomeNext: false, minOdds });
   const sortSig = (x, y) => LEVEL_W[y.level] - LEVEL_W[x.level] || y.r - x.r || y.n - x.n;
-  const main = [...pA.main, ...pB.main].sort(sortSig).slice(0, 12);
+  const main = [...pA.main, ...pB.main].sort(sortSig);
   const team = teamMarkets(A, B, names, minOdds).sort(sortSig);
   const warnings = [];
   if (A.recs.length < 8) warnings.push(`${names.A}: solo ${A.recs.length} partite disponibili.`);
@@ -217,8 +217,8 @@ export function analyzeNba({ game, homeGames, awayGames, homeStats, awayStats, m
   return {
     names, A, B,
     cross: { A: r1((A.l10.scored + B.l10.allowed) / 2), B: r1((B.l10.scored + A.l10.allowed) / 2) },
-    main, aggressive: [...pA.aggressive, ...pB.aggressive].sort(sortSig).slice(0, 10),
-    uncertain: [...pA.uncertain, ...pB.uncertain].sort(sortSig).slice(0, 5),
+    main, aggressive: [...pA.aggressive, ...pB.aggressive].sort(sortSig),
+    uncertain: [...pA.uncertain, ...pB.uncertain].sort(sortSig),
     team, combos: combos([...main, ...team]), warnings,
   };
 }

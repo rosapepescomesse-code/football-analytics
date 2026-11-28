@@ -1,5 +1,5 @@
 import { analyzeMatch, compactFixture, FINISHED, TEAM_METRICS, sigKey, PLAYER_MARKETS } from './analysis.js';
-import { getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip } from './ui.js';
+import { limit, resetExpanded, getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip } from './ui.js';
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -133,6 +133,7 @@ async function fixtureDetails(metas, progress) {
 let current = null;
 
 async function study(fx) {
+  resetExpanded();
   $('#picker').classList.add('hidden');
   const view = $('#analysis');
   view.classList.remove('hidden');
@@ -230,7 +231,7 @@ function renderAnalysis() {
   const when = new Date(fx.fixture.date).toLocaleString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Rome' });
   const section = (title, items, empty, note = '') => `
     <h3 class="section-title">${title}</h3>${note}
-    ${(items = applyFilters(items)).length ? `<div class="grid">${items.map((x, i) => sigCard(x, i)).join('')}</div>` : `<p class="muted">${empty}</p>`}`;
+    ${(items = applyFilters(items)).length ? (({ shown, more }) => `<div class="grid">${shown.map((x, i) => sigCard(x, i)).join('')}</div>${more}`)(limit(title, items)) : `<p class="muted">${empty}</p>`}`;
 
   view.innerHTML = `
     <button class="ghost" id="back">← Partite</button>

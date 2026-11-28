@@ -108,7 +108,7 @@ function teamMarkets(ctx) {
     // Over: la soglia più probabile che abbia frequenza >= 80% e quota stimata >= minima
     for (let k = 2; k <= max; k++) {
       const hits = samples.filter(v => v >= k).length;
-      if (hits / n < 0.8) break;
+      if (hits / n < 0.7) break;
       const est = estimate(hits, n, normalAtLeast(expected, sd, k));
       if (est.odds >= minOdds) {
         const margin = Math.max(1, k * 0.15);
@@ -120,7 +120,7 @@ function teamMarkets(ctx) {
     // Under: la soglia più probabile con frequenza >= 80% e quota stimata >= minima
     for (let u = max; u >= 0; u--) {
       const hits = samples.filter(v => v <= u).length;
-      if (hits / n < 0.8) break;
+      if (hits / n < 0.7) break;
       const est = estimate(hits, n, 1 - normalAtLeast(expected, sd, u + 1));
       if (est.odds >= minOdds) {
         const margin = Math.max(1, u * 0.15);
@@ -132,7 +132,7 @@ function teamMarkets(ctx) {
   };
   const mkTeam = (label, line, hits, n, expected, opp, est, series) => {
     const r = hits / n;
-    let level = r >= 0.8 ? LEVELS.F : LEVELS.INT;
+    let level = r >= 0.75 ? LEVELS.F : LEVELS.INT;
     if (r >= 0.85 && n >= 16 && opp === 'favorevole') level = LEVELS.MF;
     if (opp === 'sfavorevole') level = LEVELS.INT;
     return {
@@ -140,14 +140,14 @@ function teamMarkets(ctx) {
       text: `${hits}/${n} nei campioni incrociati. Indice incrociato ${String(r1(expected)).replace(".", ",")}.`,
     };
   };
-  for (const m of ['shots', 'sot', 'corners', 'offsides']) {
+  for (const m of ['shots', 'sot', 'corners', 'offsides', 'fouls']) {
     for (const [T, O, name] of [[A, B, names.A], [B, A, names.B]]) {
       const samples = [...T.recs.slice(0, 10).map(r => r.own[m] ?? 0), ...O.recs.slice(0, 10).map(r => r.opp[m] ?? 0)];
       const expected = (T.l10.made[m] + O.l10.conc[m]) / 2;
       add(`${TEAM_METRICS[m]} ${name}`, samples, expected);
     }
   }
-  for (const m of ['corners', 'fouls']) {
+  for (const m of ['corners', 'fouls', 'shots', 'sot', 'offsides']) {
     const samples = [...A.recs.slice(0, 10), ...B.recs.slice(0, 10)].map(r => (r.own[m] ?? 0) + (r.opp[m] ?? 0));
     const expected = (A.l10.made[m] + B.l10.conc[m]) / 2 + (B.l10.made[m] + A.l10.conc[m]) / 2;
     add(`${TEAM_METRICS[m]} totali partita`, samples, expected);
@@ -321,9 +321,9 @@ export function analyzeMatch({ fixture, homeFixtures, awayFixtures, minOdds = 1.
   const pB = playerSignals(ctx, { fixtures: awayFixtures, teamId: aId, oppSum: A, base, isHomeNext: false, teamName: names.B });
 
   const sortSig = (x, y) => LEVEL_W[y.level] - LEVEL_W[x.level] || y.r - x.r || y.n - x.n || y.k - x.k;
-  const main = [...pA.main, ...pB.main].sort(sortSig).slice(0, 12);
-  const aggressive = [...pA.aggressive, ...pB.aggressive].sort(sortSig).slice(0, 10);
-  const uncertain = [...pA.uncertain, ...pB.uncertain].sort(sortSig).slice(0, 5);
+  const main = [...pA.main, ...pB.main].sort(sortSig);
+  const aggressive = [...pA.aggressive, ...pB.aggressive].sort(sortSig);
+  const uncertain = [...pA.uncertain, ...pB.uncertain].sort(sortSig);
   const team = teamMarkets(ctx).sort(sortSig);
 
   const warnings = [];
