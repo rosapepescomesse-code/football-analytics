@@ -48,3 +48,10 @@ Le giocate sotto la **quota minima** (default 1,20, modificabile in alto nell'an
 - **⭐ Preferiti**: tocca la stella accanto a un campionato.
 - **Dettaglio giocatore**: tocca il nome per vedere le ultime 10 partite una per una.
 - **App**: da Safari → Condividi → "Aggiungi alla schermata Home".
+
+## Versione 6 — Punteggio e convergenza
+Ogni giocata ha un **punteggio 0-100** e un livello: 💎 **Top** (80+) · **Forte** (65-79) · **Buona** (50-64) · **Interessante** (<50).
+- Base: frequenza ultime 10, forma ultime 5, minuti, rendimento casa/trasferta, margine della media sulla soglia, campione.
+- Fattori di contesto (bollini ✓/–/✗): **Avversario**, **Indice** incrociato, **Arbitro** (falli), **Duello** diretto (falli, dalle posizioni in campo).
+- 2 fattori favorevoli = bonus, 3 o più = bonus maggiore. Un fattore contrario impedisce il Top; due fattori contrari limitano a Buona.
+- Top richiede almeno un fattore favorevole e nessuno contrario.

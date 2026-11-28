@@ -20,7 +20,7 @@ export function saveSettings(patch) {
 // ---------- Pannello di controllo ----------
 export function controlsHtml(markets) {
   const s = getSettings();
-  const lv = [['all', 'Tutti'], ['strong', 'Forte +'], ['mf', 'Molto forte']];
+  const lv = [['all', 'Tutti'], ['buona', 'Buona +'], ['strong', 'Forte +'], ['top', 'Solo Top']];
   return `
   <div class="controls">
     <label class="ctl"><span>QUOTA MIN.</span>
@@ -60,8 +60,10 @@ export function bindControls(root, { onOdds, onFilter }) {
 export function applyFilters(list) {
   const s = getSettings();
   return list.filter(x => {
-    if (s.level === 'strong' && x.level === 'Interessante') return false;
-    if (s.level === 'mf' && x.level !== 'Molto forte') return false;
+    const w = { Top: 4, 'Molto forte': 4, Forte: 3, Buona: 2, Interessante: 1 }[x.level] || 1;
+    if (s.level === 'buona' && w < 2) return false;
+    if (s.level === 'strong' && w < 3) return false;
+    if ((s.level === 'top' || s.level === 'mf') && w < 4) return false;
     if (s.market !== 'all') {
       const m = x.type === 'team' ? 'Squadra' : x.market;
       if (m !== s.market) return false;

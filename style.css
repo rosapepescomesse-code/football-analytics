@@ -243,3 +243,15 @@ button { white-space: nowrap; }
 .hrow { display: flex; justify-content: space-between; align-items: center; padding: 3px 0; }
 .hrow.big { font-size: 18px; } .hsep { margin-top: 8px; color: var(--accent); font-size: 12px; letter-spacing: 1px; text-transform: uppercase; }
 #scanner .hero h1::after { content: ""; }
+
+/* ===== versione 6: livelli e fattori ===== */
+.pill.top { color: #b9f3ff; background: linear-gradient(135deg, rgba(57,255,136,.18), rgba(0,229,255,.18)); border-color: #39ff88; box-shadow: 0 0 14px rgba(57,255,136,.5); animation: pulse 2.4s ease-in-out infinite; }
+.pill.f { color: var(--mf); background: rgba(57,255,136,.08); box-shadow: 0 0 10px rgba(57,255,136,.25); animation: none; }
+.pill.b { color: #00e5ff; background: rgba(0,229,255,.08); box-shadow: 0 0 8px rgba(0,229,255,.2); }
+body.nba .pill.b { color: #ff8a3d; background: rgba(255,138,61,.08); }
+.fchips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: -2px; }
+.fchip { font-size: 12.5px; font-weight: 700; border-radius: 6px; padding: 1px 7px; border: 1px solid currentColor; letter-spacing: .2px; }
+.fchip.good { color: var(--mf); background: rgba(57,255,136,.07); }
+.fchip.bad { color: var(--bad); background: rgba(255,77,109,.07); }
+.fchip.neu { color: var(--muted); }
+.fchips:empty { display: none; }

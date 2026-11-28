@@ -49,7 +49,7 @@ export function toggle(key) {
     const { sig: s, ctx } = r;
     b.push({
       key, sport: ctx.sport, matchId: ctx.matchId, match: ctx.match, date: ctx.date, homeId: ctx.homeId, awayId: ctx.awayId,
-      text: labelOf(s), level: s.level, odds: s.odds,
+      text: labelOf(s), level: s.level, score: s.score, odds: s.odds,
       spec: s.type === 'player' ? { type: 'player', pid: s.player.id, mkey: s.mkey, k: s.k }
         : { type: 'team', metric: s.metric, scope: s.scope, dir: s.dir, k: s.k },
     });
@@ -66,7 +66,7 @@ export function initSlip(opts = {}) {
   render();
 }
 
-const pillCls = l => (l === 'Molto forte' ? 'mf' : l === 'Forte' ? 'f' : 'int');
+const pillCls = l => ({ Top: 'top', 'Molto forte': 'top', Forte: 'f', Buona: 'b' }[l] || 'int');
 const STATUS = { attesa: ['⏳', 'In attesa', 'muted'], vinta: ['✅', 'Vinta', 'win'], persa: ['❌', 'Persa', 'loss'], annullata: ['➖', 'Annullata', 'muted'] };
 
 function render() {
@@ -92,7 +92,7 @@ function render() {
 function itemHtml(x, extra) {
   return `<div class="bitem"><div><div>${x.sport === 'nba' ? '🏀' : '⚽'} ${esc(x.text)} ${x.odds ? `<span class="odds">≈ ${fmt2(x.odds)}</span>` : ''}</div>
     <div class="small muted">${esc(x.match)} · ${new Date(x.date).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}</div></div>
-    <div class="bside"><span class="pill ${pillCls(x.level)}">${esc(x.level)}</span>${extra}</div></div>`;
+    <div class="bside"><span class="pill ${pillCls(x.level)}">${x.level === 'Top' ? '💎 ' : ''}${esc(x.level)}${x.score != null ? ` · ${x.score}` : ''}</span>${extra}</div></div>`;
 }
 
 function slipHtml(b) {
@@ -119,7 +119,7 @@ function statsHtml(h) {
   const mk = x => x.spec.type === 'team' ? 'Mercati di squadra' : x.text.split(' — ')[1].replace(/ \d+\+$/, '');
   return `<div class="hstats">
     <div class="hrow big"><span>Totale</span><span>${rate(done)}</span></div>
-    ${by(x => x.level).map(([k, l]) => `<div class="hrow"><span class="pill ${pillCls(k)}">${esc(k)}</span><span>${rate(l)}</span></div>`).join('')}
+    ${by(x => x.level).sort((a, b) => ({ Top: 4, 'Molto forte': 4, Forte: 3, Buona: 2 }[b[0]] || 1) - ({ Top: 4, 'Molto forte': 4, Forte: 3, Buona: 2 }[a[0]] || 1)).map(([k, l]) => `<div class="hrow"><span class="pill ${pillCls(k)}">${esc(k)}</span><span>${rate(l)}</span></div>`).join('')}
     <div class="hsep">Per mercato</div>
     ${by(mk).map(([k, l]) => `<div class="hrow"><span>${esc(k)}</span><span>${rate(l)}</span></div>`).join('')}
   </div>`;

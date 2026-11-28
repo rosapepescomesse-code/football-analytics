@@ -1,4 +1,5 @@
 import { analyzeNba, compactStats, isFinished, sigKey, NBA_MARKETS } from './nba-analysis.js';
+import { factorChips } from './score.js';
 import { limit, resetExpanded, getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip, openModal, gamesTable } from './ui.js';
 import { store, callApi, register, inSlip, toggle, initSlip, labelOf } from './slip.js';
 
@@ -115,8 +116,8 @@ async function study(g) {
 
 function recompute() { current.res = analyzeNba({ ...current.data, minOdds: getSettings().minOdds }); }
 
-const pillClass = l => (l === 'Molto forte' ? 'mf' : l === 'Forte' ? 'f' : 'int');
-const pill = l => `<span class="pill ${pillClass(l)}">${esc(l)}</span>`;
+const pillClass = l => ({ Top: 'top', 'Molto forte': 'top', Forte: 'f', Buona: 'b' }[l] || 'int');
+const pill = (l, sc) => `<span class="pill ${pillClass(l)}">${l === 'Top' ? '💎 ' : ''}${esc(l)}${sc != null ? ` · ${sc}` : ''}</span>`;
 const ctxOf = g => ({ sport: 'nba', matchId: g.id, match: `${g.teams.visitors.name} @ ${g.teams.home.name}`, date: g.date, homeId: g.teams.home.id, awayId: g.teams.visitors.id });
 const keyOf = (g, s) => `${g.id}|${sigKey(s)}`;
 const SIG_MAP = new Map();
@@ -132,8 +133,9 @@ function card(s, i = 0, g = current.g, tag = '') {
   const head = tag ? `<div class="mtag">${esc(tag)}</div>` : '';
   if (s.type === 'team') return `
     <div class="sig" style="--i:${i}">${head}
-      <div class="sig-head"><div class="who"><b>${esc(s.label)}</b><span class="muted small">Mercato di squadra</span></div>${pill(s.level)}</div>
+      <div class="sig-head"><div class="who"><b>${esc(s.label)}</b><span class="muted small">Mercato di squadra</span></div>${pill(s.level, s.score)}</div>
       <div class="line">${esc(s.line)} ${oddsChip(s.odds)}</div>
+      <div class="fchips">${factorChips(s)}</div>
       ${bars(s.series)}
       <div class="boxes">
         <div class="box"><div class="v">${s.hits}/${s.n}</div><div class="l">Campioni</div></div>
@@ -149,9 +151,10 @@ function card(s, i = 0, g = current.g, tag = '') {
       <div class="sig-head clickable" data-detail="${esc(key)}" title="Tocca per le ultime 10 partite">
         <img class="ph" src="${safeUrl(logo)}" alt="" style="object-fit:contain;padding:4px">
         <div class="who"><b>${esc(s.player.name)} <span class="info">ⓘ</span></b><span class="muted small">${esc(s.team)}${s.player.pos ? ' · ' + esc(s.player.pos) : ''}</span></div>
-        ${pill(s.level)}
+        ${pill(s.level, s.score)}
       </div>
       <div class="line">${esc(s.market)} ${s.k}+ ${oddsChip(s.odds)}</div>
+      <div class="fchips">${factorChips(s)}</div>
       ${bars(s.series, s.k)}
       <div class="boxes">
         <div class="box"><div class="v">${s.hits}/${s.n}</div><div class="l">Ultime ${s.n}</div></div>
@@ -171,7 +174,7 @@ function bindCards(root, rerender) {
   root.querySelectorAll('[data-detail]').forEach(el => el.addEventListener('click', () => {
     const s = SIG_MAP.get(el.dataset.detail);
     if (!s) return;
-    openModal(`<div class="sig-head"><div class="who"><b>${esc(s.player.name)}</b><span class="muted small">${esc(s.team)} · media ${s.avgMin}'</span></div>${pill(s.level)}</div>
+    openModal(`<div class="sig-head"><div class="who"><b>${esc(s.player.name)}</b><span class="muted small">${esc(s.team)} · media ${s.avgMin}'</span></div>${pill(s.level, s.score)}</div>
       <h3 class="section-title">Ultime ${s.games.length} partite</h3>${gamesTable(s.games, DETAIL_COLS, s.mkey, s.k)}`);
   }));
   bindControls(root, { onOdds: () => rerender(true), onFilter: () => rerender(false) });
@@ -219,11 +222,11 @@ function render(recalc) {
     <h3 class="section-title">🔗 C · Abbinamenti possibili</h3>
     ${res.combos.length ? `<div class="grid">${res.combos.map((c, i) => `
       <div class="sig combo"><b>Doppia ${i + 1}</b>
-        <div>• ${esc(labelOf(c.a))} ${oddsChip(c.a.odds)} ${pill(c.a.level)}</div><div>• ${esc(labelOf(c.b))} ${oddsChip(c.b.odds)} ${pill(c.b.level)}</div>
+        <div>• ${esc(labelOf(c.a))} ${oddsChip(c.a.odds)} ${pill(c.a.level, c.a.score)}</div><div>• ${esc(labelOf(c.b))} ${oddsChip(c.b.odds)} ${pill(c.b.level, c.b.score)}</div>
         ${c.notes.map(n => `<div class="small" style="color:var(--int)">⚠ ${esc(n)}</div>`).join('')}
       </div>`).join('')}</div>` : '<p class="muted">Servono almeno due segnali solidi per proporre abbinamenti.</p>'}
 
-    <div class="disclaimer">Dati: API-NBA. Per rimbalzi, assist e triple l'API non fornisce i dati concessi dagli avversari, quindi questi mercati non arrivano a "Molto forte". Frequenze storiche ≠ probabilità reali.</div>`;
+    <div class="disclaimer">Dati: API-NBA. Per rimbalzi, assist e triple l'API non fornisce i dati concessi dagli avversari, quindi questi mercati non hanno fattori di contesto e non arrivano a "Top". Frequenze storiche ≠ probabilità reali.</div>`;
   $('#back').onclick = goHome;
   bindCards($('#analysis'), r => render(r));
 }
@@ -255,14 +258,13 @@ async function runScanner() {
 function renderScan() {
   if (!scan) return;
   const minOdds = getSettings().minOdds;
-  const W = { 'Molto forte': 3, Forte: 2, Interessante: 1 };
   const all = [];
   for (const it of scan.items) {
     const res = analyzeNba({ ...it.data, minOdds });
     const tag = `${it.g.teams.visitors.name} @ ${it.g.teams.home.name} · ${rome(it.g.date, { hour: '2-digit', minute: '2-digit' })}`;
     for (const s of [...res.main, ...res.team]) { all.push({ s, g: it.g, tag }); SIG_MAP.set(keyOf(it.g, s), s); }
   }
-  all.sort((a, b) => W[b.s.level] - W[a.s.level] || b.s.r - a.s.r || b.s.n - a.s.n);
+  all.sort((a, b) => b.s.score - a.s.score || b.s.r - a.s.r);
   const filtered = all.filter(x => applyFilters([x.s]).length);
   const { shown, more } = limit('scan', filtered, 24);
   const out = $('#scan-out');
