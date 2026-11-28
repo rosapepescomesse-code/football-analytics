@@ -170,6 +170,8 @@ function refChip(s) {
 
 // ---------- Studio ----------
 let current = null;
+const LINEUPS = new Map(); // formazioni ufficiali già applicate, per partita (usate anche dallo scanner)
+const REFS = new Map();    // arbitro già analizzato, per partita
 
 async function study(fx) {
   resetExpanded();
@@ -182,11 +184,12 @@ async function study(fx) {
     const sameComp = $('#same-comp').checked;
     const data = await loadMatchData(fx, m => term.log(m), sameComp);
     term.log('calcolo indici incrociati, frequenze e quote stimate…');
-    current = { fx, data, sameComp, lineup: null };
+    current = { fx, data, sameComp, lineup: LINEUPS.get(fx.fixture.id) || null };
     recompute();
     if (fx.fixture.referee) {
       term.log(`analizzo l'arbitro ${fx.fixture.referee.split(',')[0]}…`);
       try { current.ref = await refereeInfo(fx, current.res); } catch { current.ref = { status: 'error' }; }
+      REFS.set(fx.fixture.id, current.ref);
       recompute();
     } else current.ref = { status: 'none' };
     await new Promise(r => setTimeout(r, 300));
@@ -200,18 +203,26 @@ async function study(fx) {
 
 function recompute() { current.res = analyzeMatch({ ...current.data, minOdds: getSettings().minOdds, lineup: current.lineup, ref: current.ref }); }
 
+// Formazioni ufficiali di una partita -> { ids, grid } oppure null se non ancora uscite
+async function fetchLineup(fixtureId) {
+  const l = await api('fixtures/lineups', { fixture: fixtureId });
+  const ids = l.flatMap(t => (t.startXI || []).map(x => x.player?.id)).filter(Boolean);
+  if (ids.length < 20) return null;
+  const g = gridFromLineups(l);
+  return { ids: new Set(ids), grid: new Map(Object.values(g).flatMap(t => Object.entries(t)).map(([id, p]) => [Number(id), p])) };
+}
+
 async function applyLineups() {
   const btn = $('#lineup-btn');
   btn.disabled = true; btn.textContent = '⏳ Cerco le formazioni…';
   try {
-    const l = await api('fixtures/lineups', { fixture: current.fx.fixture.id });
-    const ids = l.flatMap(t => (t.startXI || []).map(x => x.player?.id)).filter(Boolean);
-    if (ids.length < 20) {
+    const lu = await fetchLineup(current.fx.fixture.id);
+    if (!lu) {
       current.lineupMsg = 'Formazioni ufficiali non ancora disponibili: di solito escono circa 1 ora prima del calcio d\'inizio. Riprova più tardi.';
     } else {
-      const g = gridFromLineups(l);
-      current.lineup = { ids: new Set(ids), grid: new Map(Object.values(g).flatMap(t => Object.entries(t)).map(([id, p]) => [Number(id), p])) };
+      current.lineup = lu;
       current.lineupMsg = null;
+      LINEUPS.set(current.fx.fixture.id, current.lineup);
       resetExpanded();
       recompute();
     }
@@ -409,7 +420,14 @@ async function runScanner(leagueId) {
     term.log(`[${i + 1}/${fxs.length}] ${fx.teams.home.name} – ${fx.teams.away.name}…`);
     try {
       const data = await loadMatchData(fx, () => {}, sameComp);
-      items.push({ fx, data });
+      let ref = REFS.get(fx.fixture.id);
+      if (!ref) {
+        if (fx.fixture.referee) {
+          try { ref = await refereeInfo(fx, analyzeMatch({ ...data })); } catch { ref = { status: 'error' }; }
+        } else ref = { status: 'none' };
+        REFS.set(fx.fixture.id, ref);
+      }
+      items.push({ fx, data, ref });
     } catch (e) { term.log(`  saltata: ${e.message}`); }
   }
   term.log('creo la classifica dei segnali…');
@@ -423,20 +441,41 @@ function renderScan() {
   const minOdds = getSettings().minOdds;
   const all = [];
   for (const it of scan.items) {
-    const res = analyzeMatch({ ...it.data, minOdds });
+    const res = analyzeMatch({ ...it.data, minOdds, ref: it.ref, lineup: LINEUPS.get(it.fx.fixture.id) || null });
     const tag = `${it.fx.teams.home.name} – ${it.fx.teams.away.name} · ${rome(it.fx.fixture.date, { hour: '2-digit', minute: '2-digit' })}`;
     for (const s of [...res.main, ...res.team]) { all.push({ s, fx: it.fx, tag }); SIG_MAP.set(keyOf(it.fx, s), s); }
+    for (const s of res.aggressive) { all.push({ s, fx: it.fx, tag: tag + ' · aggressiva' }); SIG_MAP.set(keyOf(it.fx, s), s); }
   }
   all.sort((a, b) => b.s.score - a.s.score || b.s.r - a.s.r);
   const filtered = all.filter(x => applyFilters([x.s]).length);
   const { shown, more } = limit('scan', filtered, 24);
   const out = $('#scan-out');
+  const applied = scan.items.filter(it => LINEUPS.has(it.fx.fixture.id)).length;
   out.innerHTML = `
+    <div class="topactions" style="margin-top:14px"><span class="muted small">${applied ? `✓ Formazioni ufficiali applicate: ${applied}/${scan.items.length} partite` : 'Titolarità stimata: circa 1 ora prima delle partite aggiorna con le ufficiali.'}</span>
+      <button id="scan-lineups" class="${applied === scan.items.length ? 'ghost' : ''}">📋 Aggiorna con le ufficiali${applied ? ` (${applied}/${scan.items.length})` : ''}</button></div>
+    ${scan.lineupMsg ? `<div class="warn">${esc(scan.lineupMsg)}</div>` : ''}
     ${controlsHtml([...Object.values(PLAYER_MARKETS).map(m => m.label), 'Squadra'])}
     <h3 class="section-title">🏆 Classifica segnali · ${scan.items.length} partite</h3>
     ${shown.length ? `<div class="grid">${shown.map((x, i) => sigCard(x.s, i, x.fx, x.tag)).join('')}</div>${more}` : '<p class="muted">Nessun segnale solido in questa giornata con i filtri attuali.</p>'}
-    <p class="small muted">Lo scanner usa la titolarità stimata e non considera l'arbitro. Per una partita precisa aprila dall'elenco e usa "Aggiorna con le ufficiali".</p>`;
+    <p class="small muted">Stessi calcoli dell'analisi singola: arbitro incluso e formazioni ufficiali se le hai già applicate nella partita. Per una partita precisa aprila dall'elenco e usa "Aggiorna con le ufficiali".</p>`;
+  $('#scan-lineups').onclick = scanLineups;
   bindCards(out, () => renderScan());
+}
+
+async function scanLineups() {
+  const btn = $('#scan-lineups');
+  btn.disabled = true; btn.textContent = '⏳ Cerco le formazioni…';
+  let found = 0, missing = 0;
+  for (const it of scan.items) {
+    try {
+      const lu = await fetchLineup(it.fx.fixture.id);
+      if (lu) { LINEUPS.set(it.fx.fixture.id, lu); found++; } else missing++;
+    } catch { missing++; }
+  }
+  scan.lineupMsg = missing ? `Formazioni non ancora uscite per ${missing} partit${missing === 1 ? 'a' : 'e'}: per quelle resta la titolarità stimata. Riprova più vicino al calcio d'inizio.` : null;
+  resetExpanded();
+  renderScan();
 }
 
 // ---------- Navigazione ----------

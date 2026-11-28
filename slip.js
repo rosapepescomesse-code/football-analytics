@@ -7,10 +7,52 @@ const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt2 = v => Number(v).toFixed(2).replace('.', ',');
 
+// Memoria del telefono: le selezioni, lo storico e le impostazioni non vengono mai cancellati;
+// i dati di cache (statistiche già scaricate) sì, partendo dai più vecchi, quando lo spazio finisce.
+const KEEP = new Set(['fa-basket', 'fa-history', 'fa-settings', 'fa-favs', 'fa-pass']);
+const isCache = k => !KEEP.has(k) && /^(fa-|nba-)/.test(k);
+
+function evict(fraction = 0.3) {
+  const items = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!isCache(k)) continue;
+    let exp = 0;
+    try { exp = JSON.parse(localStorage.getItem(k))?.exp || 0; } catch { /* rotto */ }
+    items.push([k, exp]);
+  }
+  items.sort((a, b) => a[1] - b[1]);
+  const n = Math.max(1, Math.ceil(items.length * fraction));
+  items.slice(0, n).forEach(([k]) => localStorage.removeItem(k));
+  return items.length > 0;
+}
+
 export const store = {
   get(k) { try { const o = JSON.parse(localStorage.getItem(k)); if (!o) return null; if (o.exp && o.exp < Date.now()) return null; return o.v; } catch { return null; } },
-  set(k, v, ttl) { try { localStorage.setItem(k, JSON.stringify({ v, exp: ttl ? Date.now() + ttl : 0 })); } catch { /* spazio pieno */ } },
+  set(k, v, ttl) {
+    const val = JSON.stringify({ v, exp: ttl ? Date.now() + ttl : 0 });
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try { localStorage.setItem(k, val); return true; } catch {
+        if (!evict(attempt < 3 ? 0.3 : 0.6)) break;
+      }
+    }
+    return false;
+  },
 };
+
+// Pulizia all'avvio: dati delle versioni vecchie e dati scaduti
+(function cleanup() {
+  try {
+    const now = Date.now(), drop = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!isCache(k)) continue;
+      if (/^fa-fx-|^fa-day-/.test(k)) { drop.push(k); continue; }
+      try { const o = JSON.parse(localStorage.getItem(k)); if (o && o.exp && o.exp < now) drop.push(k); } catch { drop.push(k); }
+    }
+    drop.forEach(k => localStorage.removeItem(k));
+  } catch { /* niente */ }
+})();
 
 // ---------- Chiamate al server (comuni) ----------
 export async function callApi(endpoint, path, params = {}) {
@@ -54,7 +96,7 @@ export function toggle(key) {
         : { type: 'team', metric: s.metric, scope: s.scope, dir: s.dir, k: s.k },
     });
   }
-  store.set(SLIP, b);
+  if (!store.set(SLIP, b)) alert('Memoria del telefono piena: impossibile salvare la selezione.');
   render(); onChange();
 }
 

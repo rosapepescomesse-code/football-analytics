@@ -181,7 +181,7 @@ export function gamesTable(games, cols, focus, k) {
 
 // ---------- Aggiornamento automatico ----------
 // Ogni volta che il sito/app torna in primo piano controlla se è uscita una versione nuova e si ricarica da solo.
-export const APP_VERSION = '7.2';
+export const APP_VERSION = '7.5';
 async function checkUpdate() {
   try {
     const r = await fetch('/version.txt?t=' + Date.now(), { cache: 'no-store' });

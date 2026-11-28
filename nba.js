@@ -283,6 +283,7 @@ function renderScan() {
     const res = analyzeNba({ ...it.data, minOdds });
     const tag = `${it.g.teams.visitors.name} @ ${it.g.teams.home.name} · ${rome(it.g.date, { hour: '2-digit', minute: '2-digit' })}`;
     for (const s of [...res.main, ...res.team]) { all.push({ s, g: it.g, tag }); SIG_MAP.set(keyOf(it.g, s), s); }
+    for (const s of res.aggressive) { all.push({ s, g: it.g, tag: tag + ' · aggressiva' }); SIG_MAP.set(keyOf(it.g, s), s); }
   }
   all.sort((a, b) => b.s.score - a.s.score || b.s.r - a.s.r);
   const filtered = all.filter(x => applyFilters([x.s]).length);
