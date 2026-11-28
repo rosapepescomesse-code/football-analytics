@@ -19,6 +19,12 @@ input[type=date], input[type=search], input[type=password] {
 .topbar { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 5; }
 .brand { cursor: pointer; letter-spacing: .5px; }
 .brand b { color: var(--accent); }
+.sport-nav { display: flex; gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 3px; }
+.sport-nav a { color: var(--muted); text-decoration: none; padding: 5px 12px; border-radius: 999px; font-size: 14px; font-weight: 600; }
+.sport-nav a.active { background: var(--accent); color: #062b14; }
+body.nba { --accent: #ff8a3d; }
+body.nba .sport-nav a.active { color: #2b1200; }
+@media (max-width: 560px) { .topbar { flex-wrap: wrap; gap: 8px; } .sport-nav { order: 3; width: 100%; justify-content: center; } }
 .topbar-right { display: flex; gap: 12px; align-items: center; }
 
 main { max-width: 1150px; margin: 0 auto; padding: 24px 16px 60px; }

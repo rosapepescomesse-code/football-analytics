@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NBA Analytics</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="nba">
+  <header class="topbar">
+    <div class="brand" id="home-link">🏀 <b>NBA</b> ANALYTICS</div>
+    <nav class="sport-nav"><a href="index.html">⚽ Calcio</a><a href="nba.html" class="active">🏀 NBA</a></nav>
+    <div class="topbar-right">
+      <span id="quota" class="muted"></span>
+      <button id="basket-btn" class="ghost">Selezioni (<span id="basket-count">0</span>)</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="picker" class="center">
+      <div class="hero card">
+        <h1>Partita da studiare</h1>
+        <p class="muted">Scegli la notte (orario italiano), cerca la squadra e clicca la partita.</p>
+        <div class="row">
+          <input type="date" id="date" />
+          <input type="search" id="search" placeholder="Cerca squadra…" />
+        </div>
+        <div id="pass-box" class="row hidden">
+          <input type="password" id="pass" placeholder="Password del sito" />
+          <button id="pass-save">Entra</button>
+        </div>
+        <div id="fixtures" class="fixtures"></div>
+      </div>
+    </section>
+    <section id="analysis" class="hidden"></section>
+  </main>
+
+  <aside id="basket" class="drawer hidden">
+    <div class="drawer-head"><b>Le tue selezioni</b><button id="basket-close" class="ghost">✕</button></div>
+    <div id="basket-list"></div>
+    <p class="muted small">Le quote le controlli tu. Frequenze storiche ≠ probabilità certe.</p>
+    <button id="basket-clear" class="ghost">Svuota</button>
+  </aside>
+
+  <script type="module" src="nba.js"></script>
+</body>
+</html>

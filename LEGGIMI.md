@@ -29,3 +29,8 @@ Per ogni analisi servono circa 3-5 richieste. Le partite già scaricate restano 
 - **Duelli**: l'API non dice su che fascia gioca un calciatore, quindi i duelli sono "potenziali" e vanno verificati.
 - **Competizioni**: di default il campione mescola campionato e coppe. Con la spunta "solo stessa competizione" usi solo partite del torneo in questione (campione più piccolo).
 - Le frequenze storiche non sono probabilità. Le quote non vengono cercate: le controlli tu.
+
+## Sezione NBA
+In alto c'è il selettore **⚽ Calcio / 🏀 NBA**. La sezione NBA usa la stessa chiave (`API_FOOTBALL_KEY`): serve però l'abbonamento API-NBA attivo sulla stessa dashboard.
+Mercati: punti, rimbalzi, assist, triple, PRA (punti+rimbalzi+assist), punti di squadra e totali over/under.
+Il sito non conosce infortuni e riposi: controlla sempre l'injury report.
