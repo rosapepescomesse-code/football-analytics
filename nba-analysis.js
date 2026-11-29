@@ -99,7 +99,7 @@ function gradeOpp(value, base) {
 }
 const gradeRel = (v, b, up, down) => (v == null || !b ? null : v / b >= up ? 'favorevole' : v / b <= down ? 'sfavorevole' : 'neutro');
 
-function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNext, minOdds, crossOwn, ownScored, oppRows, pool, roles }) {
+function playerSignals({ nextDate, blowout, teamId, teamName, games, stats, oppSum, base, isHomeNext, minOdds, crossOwn, ownScored, oppRows, pool, roles }) {
   const gIds = games.map(g => g.id);
   const gIdx = new Map(gIds.map((id, i) => [id, i]));
   const homeOf = new Map(games.map(g => [g.id, g.teams.home.id === teamId]));
@@ -125,6 +125,7 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
       ? { label: 'stabile', ok: true, s5, last5 } : { label: 'incerto', ok: false, s5, last5 };
     const avgMin = Math.round(mean(apps.map(a => a.min)));
     const bucket = roles.get(p.id) || null;
+    const mp = minutesProjection(p.apps, avgMin, games, nextDate, blowout);
     // Indice partita: l'avversaria concede più (o meno) di quanto questa squadra segna di solito?
     const index = gradeRel(crossOwn, ownScored, 1.025, 0.975) || 'neutro';
     const games10 = apps.slice(0, 10).map(a => ({ date: dateOf.get(a.gid), opp: oppOf.get(a.gid), home: a.isHome, min: Math.round(a.min), points: a.points, reb: a.reb, ast: a.ast, tpm: a.tpm, pra: a.points + a.reb + a.ast }));
@@ -147,12 +148,12 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
         const vh = venue.filter(a => def.get(a) >= k).length;
         const r = hits / n;
         const est = estimate(hits, n, normalAtLeast(rawAvg, sd, k));
-        const sc = scorePlayer({ r, n, h5, n5: f5.length, avgMin: nbaMinutes(avgMin), venueHits: vh, venueN: venue.length, avg: rawAvg, k, opp, index, ref: null });
+        const sc = scorePlayer({ r, n, h5, n5: f5.length, avgMin: nbaMinutes(avgMin), venueHits: vh, venueN: venue.length, avg: rawAvg, k, opp, index, ref: null, minProj: mp.v });
         return {
           type: 'player', player: { id: p.id, name: p.name, pos: p.pos }, team: teamName,
           market: def.label, mkey: m, k, hits, n, r, h5, n5: f5.length,
           venue: { hits: vh, n: venue.length, label: isHomeNext ? 'in casa' : 'in trasferta' },
-          avg, avgMin, opp, oppValue: oppAllowed != null ? r1(oppAllowed) : null, oppText: oppAllowed != null ? `L'avversario concede ${fmt(oppAllowed)} ${def.unit} ${BUCKET_NAME[bucket]} (media ${fmt(poolAvg)})` : null, tit, level: sc.level, score: sc.score, factors: sc.factors, odds: est.odds, p: est.p, series, games: games10, role: bucket,
+          avg, avgMin, opp, oppValue: oppAllowed != null ? r1(oppAllowed) : null, oppText: oppAllowed != null ? `L'avversario concede ${fmt(oppAllowed)} ${def.unit} ${BUCKET_NAME[bucket]} (media ${fmt(poolAvg)})` : null, tit, minProj: mp, level: sc.level, score: sc.score, factors: sc.factors, odds: est.odds, p: est.p, series, games: games10, role: bucket,
         };
       };
       let prudent = null, aggr = null;
@@ -173,10 +174,30 @@ function playerSignals({ teamId, teamName, games, stats, oppSum, base, isHomeNex
   return { main, aggressive, uncertain };
 }
 
+// Minutaggio previsto rispetto al SUO solito: alto / medio / basso.
+// Segnali: trend minuti ultime 3 gare, back-to-back, rischio partita a senso unico (le stelle escono prima).
+// Il sito non conosce infortuni: se manca un compagno titolare i minuti possono salire.
+function minutesProjection(apps, usual, games, nextDate, blowout) {
+  const reasons = [];
+  let v = 0;
+  const last3 = apps.filter(a => a.idx < 3).map(a => a.min);
+  const recent = last3.length ? mean(last3) : usual;
+  const q = usual ? recent / usual : 1;
+  if (q >= 1.08) { v++; reasons.push(`ultime 3 gare ${Math.round(recent)}' (sopra il solito)`); }
+  else if (q <= 0.9) { v--; reasons.push(`ultime 3 gare ${Math.round(recent)}' (sotto il solito)`); }
+  const prev = games[0]?.date ? new Date(games[0].date).getTime() : 0;
+  const next = nextDate ? new Date(nextDate).getTime() : 0;
+  if (prev && next && next - prev > 0 && next - prev < 32 * 3600e3) { v--; reasons.push('back-to-back'); }
+  if (blowout >= 10 && usual >= 28) { v--; reasons.push(`possibile partita a senso unico (scarto atteso ${Math.round(blowout)})`); }
+  const level = v >= 1 ? 'alto' : v <= -1 ? 'basso' : 'medio';
+  const proj = Math.round(Math.max(0, Math.min(44, usual * (1 + 0.06 * Math.max(-2, Math.min(1, v))))));
+  return { v: Math.max(-1, Math.min(1, v)), level, proj, usual, reasons };
+}
+
 function explain(s) {
   const v = s.venue.n >= 3 ? ` ${s.venue.hits}/${s.venue.n} ${s.venue.label}.` : '';
   const o = s.oppText ? ` ${s.oppText}.` : ' Dati difensivi per ruolo non disponibili.';
-  return `${s.hits}/${s.n} nelle ultime gare (${s.h5}/${s.n5} nelle ultime 5). Media ${fmt(s.avg)} in ${s.avgMin}'.${v}${o} Minutaggio ${s.tit.label}.`;
+  return `${s.hits}/${s.n} nelle ultime gare (${s.h5}/${s.n5} nelle ultime 5). Media ${fmt(s.avg)} in ${s.avgMin}'.${v}${o} Minutaggio ${s.tit.label}. Minuti previsti ${s.minProj.level} (≈${s.minProj.proj}' contro ${s.minProj.usual}' di solito${s.minProj.reasons.length ? ': ' + s.minProj.reasons.join(', ') : ''}).`;
 }
 
 function teamMarkets(A, B, names, minOdds) {
@@ -262,8 +283,10 @@ export function analyzeNba({ game, homeGames, awayGames, homeStats, awayStats, h
   const vsAway = awayOppRows.filter(r => gA.has(r.gid) && r.tid !== aId);
   const pool = [...vsHome, ...vsAway, ...homeOppRows.filter(r => r.tid === hId), ...awayOppRows.filter(r => r.tid === aId)];
   const roles = roleMap([...homeStats, ...awayStats, ...homeOppRows, ...awayOppRows]);
-  const pA = playerSignals({ teamId: hId, teamName: names.A, games: homeGames, stats: homeStats, oppSum: B, base, isHomeNext: true, minOdds, crossOwn: (A.l10.scored + B.l10.allowed) / 2, ownScored: A.l10.scored, oppRows: vsAway, pool, roles });
-  const pB = playerSignals({ teamId: aId, teamName: names.B, games: awayGames, stats: awayStats, oppSum: A, base, isHomeNext: false, minOdds, crossOwn: (B.l10.scored + A.l10.allowed) / 2, ownScored: B.l10.scored, oppRows: vsHome, pool, roles });
+  const blowout = Math.abs(((A.l10.scored + B.l10.allowed) - (B.l10.scored + A.l10.allowed)) / 2 + 2.5);
+  const nextDate = game.date;
+  const pA = playerSignals({ nextDate, blowout, teamId: hId, teamName: names.A, games: homeGames, stats: homeStats, oppSum: B, base, isHomeNext: true, minOdds, crossOwn: (A.l10.scored + B.l10.allowed) / 2, ownScored: A.l10.scored, oppRows: vsAway, pool, roles });
+  const pB = playerSignals({ nextDate, blowout, teamId: aId, teamName: names.B, games: awayGames, stats: awayStats, oppSum: A, base, isHomeNext: false, minOdds, crossOwn: (B.l10.scored + A.l10.allowed) / 2, ownScored: B.l10.scored, oppRows: vsHome, pool, roles });
   const sortSig = (x, y) => y.score - x.score || LEVEL_W[y.level] - LEVEL_W[x.level] || y.r - x.r;
   const main = [...pA.main, ...pB.main].sort(sortSig);
   const team = teamMarkets(A, B, names, minOdds).sort(sortSig);

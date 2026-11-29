@@ -1,6 +1,6 @@
 import { analyzeNba, compactStats, isFinished, sigKey, NBA_MARKETS } from './nba-analysis.js';
 import { factorChips } from './score.js';
-import { limit, resetExpanded, getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip, openModal, gamesTable } from './ui.js';
+import { limit, resetExpanded, getSettings, controlsHtml, bindControls, applyFilters, terminal, countUp, num, bars, oddsChip, openModal, gamesTable, fxLayer, motion } from './ui.js';
 import { store, callApi, register, inSlip, toggle, initSlip, labelOf } from './slip.js';
 
 const $ = s => document.querySelector(s);
@@ -152,7 +152,7 @@ function card(s, i = 0, g = current.g, tag = '') {
   register(key, s, ctxOf(g));
   const head = tag ? `<div class="mtag">${esc(tag)}</div>` : '';
   if (s.type === 'team') return `
-    <div class="sig" style="--i:${i}">${head}
+    <div class="sig ${s.level === 'Top' ? 'lvl-top' : ''}" style="--i:${i}">${fxLayer(null, s.level)}${head}
       <div class="sig-head"><div class="who"><b>${esc(s.label)}</b><span class="muted small">Mercato di squadra</span></div>${pill(s.level, s.score)}</div>
       <div class="line">${esc(s.line)} ${oddsChip(s.odds)}</div>
       <div class="fchips">${factorChips(s)}</div>
@@ -167,7 +167,7 @@ function card(s, i = 0, g = current.g, tag = '') {
     </div>`;
   const logo = s.team === g.teams.home.name ? g.teams.home.logo : g.teams.visitors.logo;
   return `
-    <div class="sig" style="--i:${i}">${head}
+    <div class="sig ${s.level === 'Top' ? 'lvl-top' : ''}" style="--i:${i}">${fxLayer(null, s.level)}${head}
       <div class="sig-head clickable" data-detail="${esc(key)}" title="Tocca per le ultime 10 partite">
         <img class="ph" src="${safeUrl(logo)}" alt="" style="object-fit:contain;padding:4px">
         <div class="who"><b>${esc(s.player.name)} <span class="info">ⓘ</span></b><span class="muted small">${esc(s.team)} · ${({ G: 'Guardia', F: 'Ala', C: 'Centro' })[s.role] || 'ruolo n.d.'}</span></div>
@@ -180,6 +180,7 @@ function card(s, i = 0, g = current.g, tag = '') {
         <div class="box"><div class="v">${s.hits}/${s.n}</div><div class="l">Ultime ${s.n}</div></div>
         <div class="box"><div class="v">${s.venue.n ? `${s.venue.hits}/${s.venue.n}` : '–'}</div><div class="l">${esc(s.venue.label)}</div></div>
         <div class="box"><div class="v">${num(s.avg)}</div><div class="l">Media · ${s.avgMin}'</div></div>
+        <div class="box"><div class="v min-${s.minProj.level}">${s.minProj.proj}'</div><div class="l">Minuti previsti · ${s.minProj.level}</div></div>
         <div class="box"><div class="v opp-${s.opp}">${s.oppValue != null ? num(s.oppValue) : 'n.d.'}</div><div class="l">Concede ruolo</div></div>
       </div>
       <div class="small">${esc(s.text)}</div>
@@ -199,6 +200,7 @@ function bindCards(root, rerender) {
   }));
   bindControls(root, { onOdds: () => rerender(true), onFilter: () => rerender(false) });
   countUp(root);
+  motion(root);
 }
 
 function render(recalc) {

@@ -1,5 +1,5 @@
 // Funzione server (Vercel): fa da tramite verso API-Football tenendo nascosta la chiave.
-const ALLOWED = new Set(['fixtures', 'fixtures/statistics', 'fixtures/players', 'fixtures/lineups', 'status']);
+const ALLOWED = new Set(['fixtures', 'fixtures/statistics', 'fixtures/players', 'fixtures/lineups', 'fixtures/headtohead', 'injuries', 'status']);
 
 export default async function handler(req, res) {
   const key = process.env.API_FOOTBALL_KEY;
@@ -28,7 +28,11 @@ export default async function handler(req, res) {
     let maxAge = 600;
     if (query.ids) maxAge = 86400;
     else if (query.team) maxAge = 3600;
-    res.setHeader('Cache-Control', hasErr ? 'no-store'
+    // Formazioni e infortuni cambiano a ridosso della partita: mai tenere in memoria una risposta vuota
+    const live = path === 'fixtures/lineups' || path === 'injuries';
+    const empty = !body || !Array.isArray(body.response) || !body.response.length;
+    if (live) maxAge = 120;
+    res.setHeader('Cache-Control', hasErr || (live && empty) ? 'no-store'
       : pass ? `private, max-age=${maxAge}` : `s-maxage=${maxAge}, stale-while-revalidate=300`);
     return res.status(r.status).json(body);
   } catch (e) {

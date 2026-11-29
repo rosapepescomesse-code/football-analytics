@@ -36,3 +36,15 @@ export function estimate(hits, n, pModel) {
   const p = Math.min(0.99, Math.max(0.01, 0.5 * pEmp + 0.5 * pModel));
   return { p, odds: Math.round((MARGIN / p) * 100) / 100 };
 }
+
+// Binomiale negativa: come la Poisson ma con più variabilità (phi = varianza/media > 1).
+// Nel calcio tiri e falli dei giocatori sono "sovradispersi": la Poisson sovrastima P(1+) e sottostima gli 0.
+export function nbAtLeast(mu, phi, k) {
+  if (k <= 0) return 1;
+  if (!(mu > 0)) return 0;
+  if (!(phi > 1.02)) return poissonAtLeast(mu, k);
+  const r = mu / (phi - 1), q = mu / (r + mu);
+  let p = Math.pow(r / (r + mu), r), cdf = 0;
+  for (let x = 0; x < k; x++) { cdf += p; p *= (x + r) / (x + 1) * q; }
+  return Math.max(0, Math.min(1, 1 - cdf));
+}

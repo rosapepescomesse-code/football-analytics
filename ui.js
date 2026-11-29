@@ -9,7 +9,7 @@ const KEY = 'fa-settings';
 export function getSettings() {
   let s = {};
   try { s = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* vuoto */ }
-  return { minOdds: s.minOdds || 1.2, level: s.level || 'all', market: s.market || 'all' };
+  return { minOdds: s.minOdds || 1.2, minFair: s.minFair || 1.3, level: s.level || 'all', market: s.market || 'all' };
 }
 export function saveSettings(patch) {
   const s = { ...getSettings(), ...patch };
@@ -18,13 +18,16 @@ export function saveSettings(patch) {
 }
 
 // ---------- Pannello di controllo ----------
-export function controlsHtml(markets) {
+// oddsKey: 'minOdds' (NBA, quota stimata) oppure 'minFair' (calcio, quota giusta)
+export function controlsHtml(markets, oddsKey = 'minOdds') {
   const s = getSettings();
-  const lv = [['all', 'Tutti'], ['buona', 'Buona +'], ['strong', 'Forte +'], ['top', 'Solo Top']];
+  const lv = oddsKey === 'minFair'
+    ? [['all', 'Tutti'], ['strong', 'Forte +'], ['mf', 'Molto forte +'], ['top', 'Solo Top']]
+    : [['all', 'Tutti'], ['buona', 'Buona +'], ['strong', 'Forte +'], ['top', 'Solo Top']];
   return `
   <div class="controls">
-    <label class="ctl"><span>QUOTA MIN.</span>
-      <input type="number" id="min-odds" step="0.05" min="1.01" max="3" value="${s.minOdds.toFixed(2)}">
+    <label class="ctl"><span>${oddsKey === 'minFair' ? 'QUOTA GIUSTA MIN.' : 'QUOTA MIN.'}</span>
+      <input type="number" id="min-odds" data-key="${oddsKey}" step="0.05" min="1.01" max="3" value="${s[oddsKey].toFixed(2)}">
     </label>
     <div class="ctl"><span>LIVELLO</span><div class="seg">
       ${lv.map(([v, l]) => `<button data-lvl="${v}" class="${s.level === v ? 'on' : ''}">${l}</button>`).join('')}
@@ -50,7 +53,7 @@ export function bindControls(root, { onOdds, onFilter }) {
   const inp = root.querySelector('#min-odds');
   if (inp) inp.addEventListener('change', () => {
     const v = Math.min(3, Math.max(1.01, parseFloat(String(inp.value).replace(',', '.')) || 1.2));
-    saveSettings({ minOdds: v }); onOdds();
+    saveSettings({ [inp.dataset.key || 'minOdds']: v }); onOdds();
   });
   root.querySelectorAll('[data-lvl]').forEach(b => b.addEventListener('click', () => { saveSettings({ level: b.dataset.lvl }); onFilter(); }));
   const sel = root.querySelector('#mkt-filter');
@@ -60,10 +63,11 @@ export function bindControls(root, { onOdds, onFilter }) {
 export function applyFilters(list) {
   const s = getSettings();
   return list.filter(x => {
-    const w = { Top: 4, 'Molto forte': 4, Forte: 3, Buona: 2, Interessante: 1 }[x.level] || 1;
+    const w = { Top: 5, 'Molto forte': 4, Forte: 3, Buona: 2, Interessante: 1 }[x.level] || 1;
     if (s.level === 'buona' && w < 2) return false;
     if (s.level === 'strong' && w < 3) return false;
-    if ((s.level === 'top' || s.level === 'mf') && w < 4) return false;
+    if (s.level === 'mf' && w < 4) return false;
+    if (s.level === 'top' && w < 5) return false;
     if (s.market !== 'all') {
       const m = x.type === 'team' ? 'Squadra' : x.market;
       if (m !== s.market) return false;
@@ -181,7 +185,7 @@ export function gamesTable(games, cols, focus, k) {
 
 // ---------- Aggiornamento automatico ----------
 // Ogni volta che il sito/app torna in primo piano controlla se è uscita una versione nuova e si ricarica da solo.
-export const APP_VERSION = '7.5';
+export const APP_VERSION = '9.2';
 async function checkUpdate() {
   try {
     const r = await fetch('/version.txt?t=' + Date.now(), { cache: 'no-store' });
@@ -202,4 +206,31 @@ if (typeof document !== 'undefined') {
 // ---------- App installabile (PWA) ----------
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && location.protocol === 'https:') {
   addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}
+
+
+// ---------- Stelline sui Top ----------
+const rand = (a, b) => (a + Math.random() * (b - a)).toFixed(2);
+function sparkles(n = 16) {
+  let h = '';
+  for (let i = 0; i < n; i++) {
+    // distribuite lungo il bordo: alto, destra, basso, sinistra
+    const side = i % 4, t = rand(4, 96);
+    const pos = side === 0 ? `top:-7px;left:${t}%` : side === 1 ? `right:-7px;top:${t}%` : side === 2 ? `bottom:-7px;left:${t}%` : `left:-7px;top:${t}%`;
+    h += `<i class="spark" style="${pos};--d:${rand(0, 2.4)}s;--s:${rand(10, 19)}px;--t:${rand(1.6, 2.8)}s"></i>`;
+  }
+  return h;
+}
+export function fxLayer(kind, level) {
+  return level === 'Top' ? `<div class="fx-layer" aria-hidden="true">${sparkles()}</div>` : '';
+}
+
+// Le stelline si animano solo quando la scheda è visibile (risparmia batteria)
+let io = null;
+export function motion(root) {
+  if (typeof window === 'undefined') return;
+  if (!io && 'IntersectionObserver' in window) {
+    io = new IntersectionObserver(es => es.forEach(e => e.target.classList.toggle('live', e.isIntersecting)), { rootMargin: '80px' });
+  }
+  root.querySelectorAll('.sig.lvl-top').forEach(card => { if (io) io.observe(card); else card.classList.add('live'); });
 }
