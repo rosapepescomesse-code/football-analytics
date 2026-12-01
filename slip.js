@@ -31,12 +31,41 @@ function evict(fraction = 0.3) {
   return items.length > 0;
 }
 
+// Copia di sicurezza in IndexedDB dei dati personali: Safari può cancellare il localStorage dei siti
+// non aperti da qualche giorno. All'avvio, se un dato manca, viene ripristinato dalla copia.
+const BACKUP = new Set(['fa-basket', 'fa-history', 'fa-uodds', 'fa-favs', 'fa-calib', 'nba-calib', 'fa-params', 'fa-settings']);
+let bdb = null;
+function backupDb() {
+  if (bdb) return bdb;
+  bdb = new Promise((res, rej) => {
+    if (typeof indexedDB === 'undefined') { rej(new Error('no idb')); return; }
+    const r = indexedDB.open('betlab-backup', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  return bdb;
+}
+function backupPut(k, raw) { backupDb().then(d => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(raw, k); }).catch(() => {}); }
+export async function restoreBackup() {
+  try {
+    const d = await backupDb();
+    const keys = [...BACKUP].filter(k => localStorage.getItem(k) == null);
+    let n = 0;
+    for (const k of keys) {
+      const raw = await new Promise(res => { const r = d.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
+      if (raw) { try { localStorage.setItem(k, raw); n++; } catch { /* pieno */ } }
+    }
+    return n;
+  } catch { return 0; }
+}
+try { navigator.storage?.persist?.(); } catch { /* non supportato */ }
+
 export const store = {
   get(k) { try { const o = JSON.parse(localStorage.getItem(k)); if (!o) return null; if (o.exp && o.exp < Date.now()) return null; return o.v; } catch { return null; } },
   set(k, v, ttl) {
     const val = JSON.stringify({ v, exp: ttl ? Date.now() + ttl : 0 });
     for (let attempt = 0; attempt < 6; attempt++) {
-      try { localStorage.setItem(k, val); return true; } catch { if (!evict(attempt < 3 ? 0.3 : 0.6)) break; }
+      try { localStorage.setItem(k, val); if (BACKUP.has(k)) backupPut(k, val); return true; } catch { if (!evict(attempt < 3 ? 0.3 : 0.6)) break; }
     }
     return false;
   },
@@ -133,6 +162,46 @@ export function initSlip(opts = {}) {
   onChange = opts.onChange || onChange;
   $('#basket-btn').onclick = () => { $('#basket').classList.toggle('hidden'); render(); };
   render();
+  restoreBackup().then(n => { if (n) { render(); onChange(); } });
+}
+
+// ---------- Trasferimento tra dispositivi (telefono ↔ PC) ----------
+const TRANSFER = ['fa-history', 'fa-basket', 'fa-uodds', 'fa-favs'];
+function exportCode() {
+  const data = { v: 1, at: Date.now(), d: Object.fromEntries(TRANSFER.map(k => [k, store.get(k)]).filter(([, v]) => v != null)) };
+  return 'BETLAB1:' + btoa(unescape(encodeURIComponent(JSON.stringify(data))));
+}
+function importCode(code) {
+  const txt = String(code || '').trim().replace(/^BETLAB1:/, '');
+  const data = JSON.parse(decodeURIComponent(escape(atob(txt))));
+  const d = data.d || {};
+  // storico: unione per id, a parità tiene la voce già verificata
+  const rank = x => (x.status && x.status !== 'attesa' ? 1 : 0);
+  const m = new Map(hist().map(x => [x.id, x]));
+  for (const x of d['fa-history'] || []) { const o = m.get(x.id); if (!o || rank(x) > rank(o)) m.set(x.id, x); }
+  const merged = [...m.values()].sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+  store.set(HIST, merged);
+  const bk = new Map(slip().map(x => [x.key, x])); for (const x of d['fa-basket'] || []) if (!bk.has(x.key)) bk.set(x.key, x);
+  store.set(SLIP, [...bk.values()]);
+  store.set('fa-uodds', { ...(d['fa-uodds'] || {}), ...(store.get('fa-uodds') || {}) });
+  store.set('fa-favs', [...new Set([...(store.get('fa-favs') || []), ...(d['fa-favs'] || [])])]);
+  return merged.length;
+}
+function openTransfer() {
+  const code = exportCode();
+  const box = $('#drawer-body');
+  box.innerHTML = `<div class="hstats"><div class="hrow big"><span>Trasferisci lo storico</span></div>
+    <p class="small muted">1. Su questo dispositivo copia il codice (contiene storico, selezioni, quote inserite e preferiti).<br>2. Mandalo a te stesso (WhatsApp, mail, note).<br>3. Sull'altro dispositivo apri Storico → Trasferisci, incollalo in "Importa" e premi Unisci. Le voci si sommano, nessuna viene persa.</p>
+    <textarea id="tr-out" readonly rows="3" style="width:100%;font-size:12px">${esc(code)}</textarea>
+    <div class="drawer-actions"><button id="tr-copy">${ic('clip')}Copia codice</button><button class="ghost" id="tr-file">${ic('download')}Scarica file</button></div>
+    <div class="hsep">Importa da un altro dispositivo</div>
+    <textarea id="tr-in" rows="3" style="width:100%;font-size:12px" placeholder="Incolla qui il codice BETLAB1:…"></textarea>
+    <div class="drawer-actions"><button id="tr-merge">${ic('refresh')}Unisci</button><button class="ghost" id="tr-back">Indietro</button></div>
+    <div id="tr-msg" class="small"></div></div>`;
+  $('#tr-copy').onclick = async () => { try { await navigator.clipboard.writeText(code); $('#tr-msg').textContent = 'Codice copiato.'; } catch { $('#tr-out').select(); document.execCommand?.('copy'); $('#tr-msg').textContent = 'Codice selezionato: copialo.'; } };
+  $('#tr-file').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([code], { type: 'text/plain' })); a.download = `betlab-storico-${new Date().toISOString().slice(0, 10)}.txt`; a.click(); };
+  $('#tr-merge').onclick = () => { try { const n = importCode($('#tr-in').value); $('#tr-msg').innerHTML = `<span class="win">Fatto: lo storico ora ha ${n} voci.</span>`; setTimeout(() => { render(); onChange(); }, 900); } catch { $('#tr-msg').innerHTML = '<span class="loss">Codice non valido: copialo di nuovo per intero.</span>'; } };
+  $('#tr-back').onclick = render;
 }
 
 const pillCls = l => ({ Top: 'top', Fortissimo: 'top', 'Molto forte': 'mf', Forte: 'f', Medio: 'b', Buona: 'b', 'Da evitare': 'no' }[l] || 'int');
@@ -165,6 +234,7 @@ function render() {
   box.querySelector('#slip-save')?.addEventListener('click', saveToHistory);
   box.querySelector('#slip-clear')?.addEventListener('click', () => { store.set(SLIP, []); render(); onChange(); });
   box.querySelector('#hist-verify')?.addEventListener('click', verify);
+  box.querySelector('#hist-transfer')?.addEventListener('click', openTransfer);
   box.querySelector('#hist-clear')?.addEventListener('click', () => { if (confirm('Cancellare tutto lo storico?')) { store.set(HIST, []); render(); } });
 }
 
@@ -226,10 +296,10 @@ function statsHtml(h) {
 }
 
 function histHtml(h) {
-  if (!h.length) return '<p class="muted">Lo storico è vuoto. Dalla scheda "Selezioni" premi "Salva nello storico" quando giochi.</p>';
+  if (!h.length) return `<p class="muted">Lo storico è vuoto. Dalla scheda "Selezioni" premi "Salva nello storico" quando giochi.</p><div class="drawer-actions"><button class="ghost" id="hist-transfer">${ic('external')}Importa da un altro dispositivo</button></div>`;
   const pend = h.filter(x => x.status === 'attesa').length;
   return statsHtml(h) + `
-    <div class="drawer-actions"><button id="hist-verify">${ic('refresh')}Verifica esiti${pend ? ` (${pend})` : ''}</button><button class="ghost" id="hist-clear">Svuota storico</button></div>
+    <div class="drawer-actions"><button id="hist-verify">${ic('refresh')}Verifica esiti${pend ? ` (${pend})` : ''}</button><button class="ghost" id="hist-transfer">${ic('external')}Trasferisci</button><button class="ghost" id="hist-clear">Svuota storico</button></div>
     <div id="verify-log" class="small muted"></div>
     ${h.map(x => { const [sic, lb, cl] = STATUS[x.status] || STATUS.attesa; return itemHtml(x, `<span class="st ${cl}">${sic}${lb}${x.actual != null ? ` · ${esc(x.actual)}` : ''}</span><button class="ghost small" data-hdel="${esc(x.id)}" aria-label="Elimina">${ic('x')}</button>`); }).join('')}`;
 }
