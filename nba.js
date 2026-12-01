@@ -1,5 +1,6 @@
 import { analyzeNba, compactStats, isFinished, sigKey, NBA_MARKETS, MODEL_VERSION, rhoNba } from './nba-analysis.js';
-import { limit, resetExpanded, getSettings, saveSettings, terminal, countUp, bars, openModal, gamesTable, fxLayer, motion, applyLevel, pill, pillClass, factorList, oddsBox, levelSeg, bindMore } from './ui.js';
+import { limit, resetExpanded, getSettings, saveSettings, terminal, countUp, bars, openModal, gamesTable, fxLayer, motion, applyLevel, pill, pillClass, factorList, oddsBox, levelSeg, bindMore, icon, probGauge, longPill } from './ui.js';
+import { initShell, readyEvent } from './shell.js';
 import { store, callApi, register, inSlip, toggle, initSlip, labelOf, userOdds, setUserOdds } from './slip.js';
 import { bestDouble, levelW } from './value.js';
 import { logPreds } from './predlog.js';
@@ -37,17 +38,19 @@ async function loadNight() {
     const from = new Date(d + 'T12:00:00+01:00').getTime(), to = from + 24 * 3600e3;
     night = [...new Map(all.map(g => [g.id, g])).values()].filter(g => g.league === 'standard' && new Date(g.date).getTime() >= from && new Date(g.date).getTime() < to).sort((a, b) => new Date(a.date) - new Date(b.date));
     renderNight();
-  } catch (e) { $('#fixtures').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+    readyEvent({ count: night.length });
+  } catch (e) { $('#fixtures').innerHTML = `<div class="err">${icon('alert')}<span>${esc(e.message)}</span></div>`; readyEvent({ error: true }); }
 }
 function renderNight() {
   const q = $('#search').value.trim().toLowerCase();
   const list = night.filter(g => !q || [g.teams.home.name, g.teams.visitors.name].some(s => (s || '').toLowerCase().includes(q)));
   const box = $('#fixtures');
+  const lh = $('#list-head');
+  if (lh) lh.innerHTML = `<b>Notte del ${esc(rome($('#date').value + 'T12:00:00', { day: 'numeric', month: 'long' }))}</b><span>${night.length} partite · orari italiani</span>`;
   if (!list.length) { box.innerHTML = `<p class="muted">${night.length ? 'Nessuna partita trovata.' : 'Nessuna partita NBA in questa notte.'}</p>`; return; }
-  box.innerHTML = '<div class="league-h">NBA · orari italiani</div>' + list.map(g => `
+  box.innerHTML = '<div class="league-h">NBA</div>' + list.map(g => `
     <div class="fx" data-id="${g.id}"><span class="time">${rome(g.date, { hour: '2-digit', minute: '2-digit' })}</span>
-      <span class="teams"><img src="${safeUrl(g.teams.visitors.logo)}" alt="">${esc(g.teams.visitors.name)} <span class="muted">@</span>
-      <img src="${safeUrl(g.teams.home.logo)}" alt="">${esc(g.teams.home.name)}</span></div>`).join('');
+      <span class="teams"><span class="tm"><img src="${safeUrl(g.teams.visitors.logo)}" alt="">${esc(g.teams.visitors.name)}</span><span class="muted">@</span><span class="tm"><img src="${safeUrl(g.teams.home.logo)}" alt="">${esc(g.teams.home.name)}</span></span></div>`).join('');
   box.querySelectorAll('.fx').forEach(el => el.addEventListener('click', () => { const g = night.find(x => String(x.id) === el.dataset.id); if (g) study(g); }));
 }
 
@@ -125,7 +128,7 @@ async function study(g) {
     render();
     history.pushState({ a: 1 }, '');
   } catch (e) {
-    view.innerHTML = `<div class="err">${esc(e.message)}</div><button class="ghost" id="back">← Torna alle partite</button>`;
+    view.innerHTML = `<div class="err">${icon('alert')}<span>${esc(e.message)}</span></div><button class="ghost" id="back">${icon('back')}Torna alle partite</button>`;
     $('#back').onclick = goHome;
   }
 }
@@ -147,7 +150,7 @@ const ctxOf = g => ({ sport: 'nba', matchId: g.id, match: `${g.teams.visitors.na
 const keyOf = (g, s) => `${g.id}|${s.key || sigKey(s)}`;
 const SIG_MAP = new Map();
 const ROLE = { G: 'Guardia', F: 'Ala', C: 'Centro' };
-function addBtn(key) { const on = inSlip(key); return `<button class="small ${on ? 'ghost' : ''}" data-add="${esc(key)}">${on ? '✓ Aggiunta' : '+ Selezione'}</button>`; }
+function addBtn(key) { const on = inSlip(key); return `<button class="small ${on ? 'ghost' : ''}" data-add="${esc(key)}">${on ? icon('check') + 'Aggiunta' : icon('plus') + 'Selezione'}</button>`; }
 function chosen(s, res) {
   if (s.type !== 'player') return s;
   const k = lineChoice.get(`${s.player.id}|${s.mkey}`);
@@ -160,20 +163,21 @@ function card(s0, i = 0, g = current.g, tag = '', res = current.res) {
   register(key, s, ctxOf(g));
   SIG_MAP.set(key, s);
   const head = tag ? `<div class="mtag">${esc(tag)}</div>` : '';
-  const kindTag = s0.kind === 'valore' ? '<div class="kind-tag">💰 Linea a quota più alta</div>' : '';
+  const kindTag = s0.kind === 'valore' ? `<div class="kind-tag">${icon('trend')}Linea a quota più alta</div>` : '';
   if (s.type === 'nbateam') return `
     <div class="sig lvl-${pillClass(s.level)}" style="--i:${i}">${fxLayer(null, s.level)}${head}
-      <div class="sig-head"><div class="who"><b>${esc(s.label)}</b><span class="muted small">Mercato di squadra</span></div>${pill(s.level, s.pending)}</div>
+      <div class="sig-head"><div class="who"><b>${esc(s.label)}</b><span class="muted small">Mercato di squadra</span></div>${s.longshot ? longPill() : pill(s.level, s.pending)}</div>
       <div class="line">${esc(s.line)} <span class="fair">${f2(s.fair)}</span></div>
       <div class="probrow"><span><b>${pct(s.p)}</b> probabilità</span><span class="muted">intervallo ${pct(s.pLow)}–${pct(s.pHigh)}</span><span class="rel rel-${s.relLabel}">affidabilità ${s.relLabel}</span></div>
-      ${oddsBox(s, key)}${factorList(s)}
+      ${probGauge(s)}${oddsBox(s, key)}${factorList(s)}
       <div class="sig-foot"><span class="small muted">${esc(s.text)}</span>${addBtn(key)}</div></div>`;
   const ladder = (s.ladder || []).length > 1 ? `<div class="ladder">${s.ladder.map(l => `<button class="rung lv-${pillClass(l.level)} ${l.k === s.k ? 'on' : ''}" data-line="${s.player.id}|${s.mkey}|${l.k}"><b>${l.k}+</b> ${pct(l.p)} · ${f2(l.fair)}</button>`).join('')}</div>` : '';
   return `
     <div class="sig lvl-${pillClass(s.level)}" style="--i:${i}">${fxLayer(null, s.level)}${head}${kindTag}
-      <div class="sig-head clickable" data-detail="${esc(key)}"><div class="who"><b>${esc(s.player.name)} <span class="info">ⓘ</span></b><span class="muted small">${esc(s.team)} · ${ROLE[s.role] || 'ruolo n.d.'}${s.status ? ` · ⚠ ${esc(s.status.status)}` : ''}</span></div>${pill(s.level, s.pending)}</div>
+      <div class="sig-head clickable" data-detail="${esc(key)}"><div class="who"><b>${esc(s.player.name)} <span class="info" title="Tocca per le ultime partite">${icon('info')}</span></b><span class="muted small">${esc(s.team)} · ${ROLE[s.role] || 'ruolo n.d.'}${s.status ? ` · ${icon('alert', 'sm')} ${esc(s.status.status)}` : ''}</span></div>${s.longshot ? longPill() : pill(s.level, s.pending)}</div>
       <div class="line">${esc(s.market)} ${esc(s.line)} <span class="fair">${f2(s.fair)}</span></div>
       <div class="probrow"><span><b>${pct(s.p)}</b> probabilità</span><span class="muted">intervallo ${pct(s.pLow)}–${pct(s.pHigh)}</span><span class="rel rel-${s.relLabel}">affidabilità ${s.relLabel}</span></div>
+      ${probGauge(s)}
       ${ladder}
       ${oddsBox(s, key)}
       ${factorList(s)}
@@ -191,32 +195,16 @@ function card(s0, i = 0, g = current.g, tag = '', res = current.res) {
     </div>`;
 }
 
-// ---------- Doppie ----------
-const daySelKey = d => 'nba-daysel-' + d;
-function saveDaySels(date, list) {
-  const old = store.get(daySelKey(date)) || [];
-  const m = new Map(old.map(x => [x.gkey, x]));
-  for (const x of list) m.set(x.gkey, x);
-  store.set(daySelKey(date), [...m.values()].slice(-120), 3 * 86400e3);
-}
-function dayDouble(date) {
-  const uo = userOdds();
-  const list = (store.get(daySelKey(date)) || []).filter(x => Date.parse(x.date) > Date.now() - 3 * 3600e3).map(x => { const o = uo[x.gkey]?.o || null; return { ...x, key: x.gkey, odds: o, ev: o ? x.p * o - 1 : null, level: o && x.p * o - 1 < 0 ? 'Da evitare' : x.level }; });
-  if (list.length < 2) return { d: null, n: list.length };
-  return { d: bestDouble(list, () => 0, { sameMatch: false }), n: list.length };
-}
+// ---------- Doppia della partita ----------
 function doubleCard(d, title, sub) {
   if (!d) return '';
-  const leg = s => `<div class="leg"><span>${esc(s.type === 'player' ? `${s.player.name} — ${s.market} ${s.line}` : `${s.label} — ${s.line}`)}</span><span class="muted small">${s.match ? esc(s.match) + ' · ' : ''}${pct(s.p)} · giusta ${f2(s.fair)}${s.odds ? ` · Bet365 ${f2(s.odds)}` : ''}</span></div>`;
-  return `<div class="sig combo dbl"><div class="dbl-h"><b>${title}</b><span class="cfair">${d.odds ? `quota ${f2(d.odds)} · EV ${d.ev >= 0 ? '+' : ''}${Math.round(d.ev * 100)}%` : `quota giusta ${f2(d.fair)}`} · ${pct(d.pj)}</span></div>
-    <div class="small muted">${sub}</div>${leg(d.a)}${leg(d.b)}${d.notes.map(n => `<div class="small note">⚠ ${esc(n)}</div>`).join('')}</div>`;
+  const leg = (s, n) => `<div class="leg" data-n="${n}"><span>${esc(s.type === 'player' ? `${s.player.name} — ${s.market} ${s.line}` : `${s.label} — ${s.line}`)}</span><span class="muted small">${s.match ? esc(s.match) + ' · ' : ''}${pct(s.p)} · giusta ${f2(s.fair)}${s.odds ? ` · Bet365 ${f2(s.odds)}` : ''}</span></div>`;
+  return `<div class="sig combo dbl"><div class="dbl-h"><b>${icon('link')}${title}</b><span class="cfair">${d.odds ? `quota ${f2(d.odds)} · EV ${d.ev >= 0 ? '+' : ''}${Math.round(d.ev * 100)}%` : `quota giusta ${f2(d.fair)}`} · ${pct(d.pj)}</span></div>
+    <div class="small muted">${sub}</div>${leg(d.a, 1)}${leg(d.b, 2)}${d.notes.map(n => `<div class="small note">${icon('alert')}<span>${esc(n)}</span></div>`).join('')}</div>`;
 }
-const nightOf = g => { const d = new Date(new Date(g.date).getTime() - 12 * 3600e3); return d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Rome' }); };
-function doublesBlock(res, g) {
-  const dd = dayDouble(nightOf(g));
-  return `<h3 class="section-title">🔗 Doppie</h3><div class="grid g2">
-    ${res.double ? doubleCard(res.double, 'Doppia della partita', 'Le due migliori selezioni combinabili di questo match (correlazione già considerata).') : '<div class="sig combo dbl"><b>Doppia della partita</b><p class="muted small">Non ci sono due selezioni abbastanza solide e combinabili.</p></div>'}
-    ${dd.d ? doubleCard(dd.d, 'Doppia del giorno', `Dallo scanner della notte (${dd.n} selezioni di partite diverse).`) : `<div class="sig combo dbl"><b>Doppia del giorno</b><p class="muted small">${dd.n ? 'Non ci sono due selezioni valide di partite diverse.' : 'Avvia lo scanner della notte: la doppia del giorno nasce dalle selezioni dello scanner.'}</p><button class="small" id="go-scan">⚡ Scanner della notte</button></div>`}
+function doublesBlock(res) {
+  return `<h3 class="section-title">${icon('link')}Doppia della partita</h3><div class="grid g2">
+    ${res.double ? doubleCard(res.double, 'Doppia della partita', 'Le due migliori selezioni combinabili di questo match (correlazione già considerata).') : `<div class="sig combo dbl"><div class="dbl-h"><b>${icon('link')}Doppia della partita</b></div><p class="muted small">Non ci sono due selezioni abbastanza solide e combinabili.</p></div>`}
   </div>`;
 }
 
@@ -235,22 +223,22 @@ const section = (title, items, empty, note = '', max = 6, res = current.res) => 
 function controls() {
   const s = getSettings();
   return `<div class="controls">
-    <label class="ctl"><span>QUOTA GIUSTA MIN.</span><input type="number" id="min-odds" step="0.05" min="1.01" max="3" value="${s.minOdds.toFixed(2)}"></label>
-    <div class="ctl"><span>CLASSE</span>${levelSeg(s.nbaLevel, 'nba')}</div>
-    <label class="ctl"><span>MERCATO</span><select id="mkt-filter"><option value="all">Tutti</option>${Object.entries(NBA_MARKETS).map(([k, m]) => `<option value="${k}" ${s.market === k ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>
-    <div class="ctl"><span>ORDINA</span><div class="seg"><button data-sort="ev" class="${s.sort !== 'p' ? 'on' : ''}">Valore</button><button data-sort="p" class="${s.sort === 'p' ? 'on' : ''}">Probabilità</button></div></div>
+    <label class="ctl"><span>Quota giusta minima</span><input type="number" id="min-odds" step="0.05" min="1.01" max="3" value="${s.minOdds.toFixed(2)}"></label>
+    <div class="ctl"><span>Classe</span>${levelSeg(s.nbaLevel, 'nba')}</div>
+    <label class="ctl"><span>Mercato</span><select id="mkt-filter"><option value="all">Tutti</option>${Object.entries(NBA_MARKETS).map(([k, m]) => `<option value="${k}" ${s.market === k ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>
+    <div class="ctl"><span>Ordina per</span><div class="seg"><button data-sort="ev" class="${s.sort !== 'p' ? 'on' : ''}">Valore</button><button data-sort="p" class="${s.sort === 'p' ? 'on' : ''}">Probabilità</button></div></div>
   </div>`;
 }
 function labCount() { const l = store.get('nba-lab'); return l?.resolved || 0; }
 
 function studioTab(res) {
   const out = [];
-  out.push(res.best.length ? section('💎 Migliori selezioni', res.best, '', '<p class="small muted">Valore atteso positivo alla quota inserita, dati solidi, nessuna contraddizione importante.</p>', 8)
-    : `<h3 class="section-title">💎 Migliori selezioni</h3><div class="warn">Nessuna giocata con valore dimostrabile finché non inserisci le quote Bet365. Le candidate qui sotto diventano Forte o Fortissimo solo se la quota supera quella indicata.</div>
-      ${section('🔎 Candidate da verificare con la quota', res.visible.filter(s => s.pending && s.rel >= 0.6 && s.p >= 0.58 && s.kind !== 'valore'), 'Nessuna candidata solida.', '', 6)}`);
-  for (const [k, m] of Object.entries(NBA_MARKETS)) out.push(section(m.label, (res.byMarket[k] || []).filter(s => s.kind !== 'valore'), 'Nessuna linea solida.', '', 4));
-  out.push(section('💰 Linee a quota più alta', res.visible.filter(s => s.kind === 'valore'), 'Nessuna linea ambiziosa sostenuta dai dati.', '', 4));
-  if (res.avoid.length) out.push(`<h3 class="section-title">🚫 Da evitare</h3><p class="small muted">Sembrano sicure per la serie recente, ma la proiezione, il minutaggio o le assenze non le giustificano.</p><div class="grid">${res.avoid.slice(0, 6).map((s, i) => card(s, i)).join('')}</div>`);
+  const top = filtered(res.top10, res);
+  out.push(`<h3 class="section-title">${icon('podium')}Le migliori ${Math.min(10, res.top10.length) || ''} selezioni</h3>
+    <p class="small muted">Massimo 10 segnali per partita, in ordine di classifica. La classe nasce da proiezione, minuti, opportunità e forma; la quota inserita la conferma o la ridimensiona.</p>
+    ${top.length ? `<div class="grid">${top.map((x, i) => card(x, i)).join('')}</div>` : '<div class="warn">' + icon('info') + '<span>Nessuna selezione solida con i filtri attuali.</span></div>'}`);
+  if (res.avoid.length) out.push(`<h3 class="section-title">${icon('ban')}Da evitare</h3><p class="small muted">Sembrano sicure per la serie recente, ma la proiezione, il minutaggio o le assenze non le giustificano.</p><div class="grid">${res.avoid.slice(0, 3).map((s, i) => card(s, i)).join('')}</div>`);
+  if (res.longshots?.length) out.push(`<h3 class="section-title">${icon('trend')}Quote alte (oltre 2,50)</h3><p class="small muted">Meno probabili e pagate di più: non vengono classificate.</p><div class="grid">${res.longshots.map((s, i) => card(s, i)).join('')}</div>`);
   return out.join('');
 }
 function teamTab(res) {
@@ -272,7 +260,7 @@ function oppTab(res) {
   const pl = [...res.players].sort((a, b) => b.mins.mean - a.mins.mean);
   return `<p class="small muted">Le opportunità contano più dei risultati: tiri tentati, liberi, palloni da rimbalzo e canestri dei compagni mentre il giocatore è in campo. "Fortuna" = punti delle ultime 5 sopra o sotto quanto giustificato dai tiri tentati (con percentuali normali).</p>
   <div class="card table-wrap"><table><tr><th>Giocatore</th><th>Min</th><th>Tiri/36</th><th>3PA/36</th><th>Liberi/36</th><th>TS</th><th>Rimb. in campo</th><th>% rimb. off/dif</th><th>Assist: canestri compagni</th><th>% assist</th><th>Fortuna</th></tr>
-    ${pl.map(p => `<tr><td><b>${esc(p.name)}</b><div class="small muted">${esc(p.team)} · ${ROLE[p.role] || ''}${p.status ? ` · ⚠ ${esc(p.status.status)}` : ''}</div></td><td>${Math.round(p.mins.mean)}'</td><td>${fmt(p.opp.fga36)}</td><td>${fmt(p.opp.tpa36)}</td><td>${fmt(p.opp.fta36)}</td><td>${pct(p.opp.ts)}</td>
+    ${pl.map(p => `<tr><td><b>${esc(p.name)}</b><div class="small muted">${esc(p.team)} · ${ROLE[p.role] || ''}${p.status ? ` · ${icon('alert', 'sm')} ${esc(p.status.status)}` : ''}</div></td><td>${Math.round(p.mins.mean)}'</td><td>${fmt(p.opp.fga36)}</td><td>${fmt(p.opp.tpa36)}</td><td>${fmt(p.opp.fta36)}</td><td>${pct(p.opp.ts)}</td>
       <td>${fmt(p.opp.rebCh)}</td><td>${pct(p.opp.orebR)} / ${pct(p.opp.drebR)}</td><td>${fmt(p.opp.astCh)}</td><td>${pct(p.opp.astR)}</td><td class="${p.luck >= 3 ? 'badc' : p.luck <= -3 ? 'okc' : ''}">${p.luck == null ? '–' : (p.luck >= 0 ? '+' : '') + fmt(p.luck)}</td></tr>`).join('')}
   </table></div>`;
 }
@@ -282,25 +270,24 @@ function render(recalc) {
   const { g, res } = current;
   const { names } = res;
   const when = rome(g.date, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
-  const tabs = [['studio', '📋 Studio'], ['team', '🏟 Squadre e totali'], ['opp', '🎯 Opportunità']];
+  const tabs = [['studio', icon('clip') + 'Studio'], ['team', icon('court') + 'Squadre e totali'], ['opp', icon('target') + 'Opportunità']];
   const n = labCount();
   $('#analysis').innerHTML = `
-    <button class="ghost" id="back">← Partite</button>
-    <div class="card" style="margin-top:12px"><div class="match-head">
+    <button class="ghost" id="back">${icon('back')}Partite</button>
+    <div class="card matchcard" style="margin-top:14px"><div class="match-head">
       <div><img src="${safeUrl(g.teams.home.logo)}" alt=""><div>${esc(names.A)}</div></div>
-      <div><h2>VS</h2><div class="muted small">NBA · ${esc(when)}</div><div class="muted small">Campione: ultime ${res.dataInfo.nA} + ${res.dataInfo.nB} partite · ${esc(res.dataInfo.sources.join(' · '))}</div></div>
+      <div><h2>${esc(rome(g.date, { hour: '2-digit', minute: '2-digit' }))}</h2><div class="kick">NBA</div><div class="muted small">${esc(when)}</div><div class="muted small">Campione: ultime ${res.dataInfo.nA} + ${res.dataInfo.nB} partite · ${esc(res.dataInfo.sources.join(' · '))}</div></div>
       <div><img src="${safeUrl(g.teams.visitors.logo)}" alt=""><div>${esc(names.B)}</div></div>
     </div></div>
-    ${doublesBlock(res, g)}
-    ${n < 300 ? `<div class="infobox">🧪 Classi provvisorie: il backtest NBA ha ${n} esiti verificati (ne servono almeno 300 per considerarle dimostrate). Apri "Verifica modello" dalla pagina iniziale.</div>` : ''}
-    ${res.info.map(w => `<div class="infobox">ℹ️ ${esc(w)}</div>`).join('')}
-    ${res.warnings.map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join('')}
+    ${doublesBlock(res)}
+    ${n < 300 ? `<div class="infobox">${icon('flask')}<span>Classi provvisorie: il backtest NBA ha ${n} esiti verificati (ne servono almeno 300 per considerarle dimostrate). Apri "Verifica modello" dalla pagina iniziale.</span></div>` : ''}
+    ${res.info.map(w => `<div class="infobox">${icon('info')}<span>${esc(w)}</span></div>`).join('')}
+    ${res.warnings.map(w => `<div class="warn">${icon('alert')}<span>${esc(w)}</span></div>`).join('')}
     ${controls()}
     <div class="tabsbar">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div>${tab === 'team' ? teamTab(res) : tab === 'opp' ? oppTab(res) : studioTab(res)}</div>
     <div class="disclaimer">Dati: API-NBA${res.dataInfo.sources.length > 1 ? ', ESPN (infortuni)' : ''}. Proiezioni da minuti × opportunità con simulazione Monte Carlo; non sono certezze. ${esc(res.dataInfo.missing[0])}. Classe in base al valore atteso alla quota Bet365 inserita.</div>`;
   $('#back').onclick = goHome;
-  $('#go-scan')?.addEventListener('click', runScanner);
   $('#analysis').querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { tab = b.dataset.tab; resetExpanded(); render(); }));
   bindCards($('#analysis'), r => render(r));
 }
@@ -333,7 +320,7 @@ async function runScanner() {
   showView('scanner');
   resetExpanded();
   const view = $('#scanner');
-  view.innerHTML = '<button class="ghost" id="back2">← Partite</button><div id="scan-out"></div>';
+  view.innerHTML = `<button class="ghost" id="back2">${icon('back')}Partite</button><div id="scan-out"></div>`;
   $('#back2').onclick = goHome;
   const games = night.filter(g => !isFinished(g)).slice(0, 15);
   const out = $('#scan-out');
@@ -344,7 +331,7 @@ async function runScanner() {
     term.log(`[${i + 1}/${games.length}] ${g.teams.visitors.name} @ ${g.teams.home.name}…`);
     try { items.push({ g, data: await loadData(g) }); } catch (e) { term.log(`  saltata: ${e.message}`); }
   }
-  term.log('creo la classifica e la doppia del giorno…');
+  term.log('creo la classifica (massimo 10 segnali per partita)…');
   scan = { items };
   await new Promise(r => setTimeout(r, 250));
   renderScan(true);
@@ -359,30 +346,22 @@ function renderScan(recalc = false) {
     }
     const res = it.res;
     const tag = `${it.g.teams.visitors.name} @ ${it.g.teams.home.name} · ${rome(it.g.date, { hour: '2-digit', minute: '2-digit' })}`;
-    for (const s of [...res.visible, ...res.teamVis.slice(0, 2)]) all.push({ s, g: it.g, tag, res });
+    for (const s of res.top10) all.push({ s, g: it.g, tag, res });
   }
-  const date = $('#date').value;
-  saveDaySels(date, all.filter(x => x.s.level !== 'Da evitare' && x.s.p >= 0.5 && x.s.kind !== 'valore').sort((a, b) => (levelW(b.s.level) - levelW(a.s.level)) || ((b.s.ev ?? -9) - (a.s.ev ?? -9)) || b.s.score - a.s.score).slice(0, 60).map(x => ({
-    gkey: keyOf(x.g, x.s), key: x.s.key, matchId: x.g.id, match: `${x.g.teams.visitors.name} @ ${x.g.teams.home.name}`, date: x.g.date, type: x.s.type, label: x.s.label, line: x.s.line, market: x.s.market, player: x.s.player || null, mkey: x.s.mkey, mkt: x.s.mkt, side: x.s.side,
-    p: x.s.p, pQ: x.s.pQ, pLow: x.s.pLow, fair: x.s.fair, level: x.s.level, rel: x.s.rel, spec: x.s.spec, conflictKey: x.s.conflictKey, family: x.s.family,
-  })));
-  const dd = dayDouble(date);
   const s = getSettings();
   const rank = all.filter(x => applyLevel(x.s.level, s.nbaLevel) && (s.market === 'all' || !NBA_MARKETS[s.market] || x.s.mkey === s.market))
     .sort(s.sort === 'p' ? (a, b) => b.s.p - a.s.p : (a, b) => (levelW(b.s.level) - levelW(a.s.level)) || ((b.s.ev ?? -9) - (a.s.ev ?? -9)) || b.s.score - a.s.score);
   const { shown, more } = limit('scan', rank, 24);
   const out = $('#scan-out');
   out.innerHTML = `
-    <h3 class="section-title">📅 Doppia del giorno</h3>
-    ${dd.d ? doubleCard(dd.d, 'Doppia del giorno', `Le due selezioni migliori di partite diverse tra ${dd.n} selezioni della notte.`) : '<p class="muted small">Servono almeno due selezioni valide di partite diverse.</p>'}
     ${controls()}
-    <h3 class="section-title">🏆 Classifica · ${scan.items.length} partite</h3>
+    <h3 class="section-title">${icon('podium')}Classifica · ${scan.items.length} partite</h3>
     ${shown.length ? `<div class="grid">${shown.map((x, i) => card(x.s, i, x.g, x.tag, x.res)).join('')}</div>${more}` : '<p class="muted">Nessun segnale con i filtri attuali.</p>'}`;
   bindCards(out, r => renderScan(r));
 }
 
 // ---------- Navigazione ----------
-function showView(v) { for (const id of ['picker', 'scanner', 'analysis', 'lab']) $('#' + id)?.classList.toggle('hidden', id !== v); scrollTo(0, 0); }
+function showView(v) { for (const id of ['picker', 'scanner', 'analysis', 'lab']) { const el = $('#' + id); el?.classList.toggle('hidden', id !== v); el?.classList.toggle('view-in', id === v); } scrollTo(0, 0); }
 function goHome() { showView('picker'); }
 
 $('#date').value = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Rome' });
@@ -393,6 +372,7 @@ $('#lab-btn')?.addEventListener('click', () => { showView('lab'); openLab({ spor
 $('#home-link').onclick = goHome;
 $('#pass-save').onclick = () => { store.set('fa-pass', $('#pass').value); $('#pass-box').classList.add('hidden'); loadNight(); };
 window.addEventListener('popstate', goHome);
+initShell({ sport: 'nba', modelVersion: MODEL_VERSION });
 initSlip({
   onChange: () => {
     if (!$('#analysis').classList.contains('hidden') && current) render(false);

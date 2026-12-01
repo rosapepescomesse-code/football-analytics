@@ -5,6 +5,8 @@ import { compactStats, isFinished as nbaFinished } from './nba-analysis.js';
 import { resolveFootball, resolveNba } from './resolve.js';
 import { scoreSet, bucketOf, ODDS_BUCKETS, groupBy } from './value.js';
 
+const ic = (n, cls = '') => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt2 = v => Number(v).toFixed(2).replace('.', ',');
@@ -67,14 +69,27 @@ export function setUserOdds(key, odds) {
 }
 
 // ---------- Chiamate al server (comuni) ----------
+// Stato reale della rete per gli indicatori dell'interfaccia: richieste in corso, totali, errori, quota rimasta.
+export const net = { inflight: 0, total: 0, errors: 0, quota: {}, lastOk: null, lastErr: null };
+const emitNet = () => { try { dispatchEvent(new CustomEvent('betlab:net', { detail: net })); } catch { /* fuori dal browser */ } };
 export async function callApi(endpoint, path, params = {}) {
+  net.inflight++; net.total++; emitNet();
+  try {
+    const out = await rawCall(endpoint, path, params);
+    net.lastOk = { at: Date.now(), endpoint };
+    return out;
+  } catch (e) {
+    net.errors++; net.lastErr = { at: Date.now(), endpoint, msg: e.message };
+    throw e;
+  } finally { net.inflight--; emitNet(); }
+}
+async function rawCall(endpoint, path, params) {
   const qs = new URLSearchParams({ path, ...params });
   const pass = store.get('fa-pass');
   const fresh = path === 'fixtures/lineups' || path === 'injuries' || endpoint === 'nbainjuries';
   const r = await fetch(`/api/${endpoint}?` + qs, { headers: pass ? { 'x-app-pass': pass } : {}, cache: fresh ? 'no-store' : 'default' });
   const q = r.headers.get('x-quota-remaining');
-  const qEl = $('#quota');
-  if (q && qEl) qEl.textContent = `Richieste ${endpoint === 'nba' ? 'NBA ' : ''}rimaste oggi: ${q}`;
+  if (q) net.quota[endpoint] = q;
   let body;
   try { body = await r.json(); } catch { throw new Error('Risposta non valida dal server.'); }
   if (r.status === 401) { $('#pass-box')?.classList.remove('hidden'); throw new Error('Inserisci la password del sito.'); }
@@ -121,16 +136,20 @@ export function initSlip(opts = {}) {
 }
 
 const pillCls = l => ({ Top: 'top', Fortissimo: 'top', 'Molto forte': 'mf', Forte: 'f', Medio: 'b', Buona: 'b', 'Da evitare': 'no' }[l] || 'int');
-const STATUS = { attesa: ['⏳', 'In attesa', 'muted'], vinta: ['✅', 'Vinta', 'win'], persa: ['❌', 'Persa', 'loss'], annullata: ['➖', 'Annullata', 'muted'] };
+const STATUS = { attesa: [ic('clock'), 'In attesa', 'muted'], vinta: [ic('ok'), 'Vinta', 'win'], persa: [ic('ko'), 'Persa', 'loss'], annullata: [ic('void'), 'Annullata', 'muted'] };
 
 function render() {
   const b = slip(), h = hist();
-  $('#basket-count').textContent = b.length;
+  const cnt = $('#basket-count'), prev = Number(cnt.textContent) || 0;
+  cnt.textContent = b.length;
+  const bb = $('#basket-btn');
+  bb.classList.toggle('has', b.length > 0);
+  if (b.length > prev) { bb.classList.remove('bump'); void bb.offsetWidth; bb.classList.add('bump'); }
   const box = $('#basket');
   box.innerHTML = `
     <div class="drawer-head">
       <div class="tabs"><button data-tab="slip" class="${tab === 'slip' ? 'on' : ''}">Selezioni (${b.length})</button><button data-tab="hist" class="${tab === 'hist' ? 'on' : ''}">Storico (${h.length})</button></div>
-      <button class="ghost small" id="basket-close">✕</button>
+      <button class="ghost small icon-btn" id="basket-close" aria-label="Chiudi">${ic('x')}</button>
     </div>
     <div id="drawer-body">${tab === 'slip' ? slipHtml(b) : histHtml(h)}</div>`;
   box.querySelector('#basket-close').onclick = () => box.classList.add('hidden');
@@ -150,18 +169,18 @@ function render() {
 }
 
 function itemHtml(x, extra) {
-  return `<div class="bitem"><div><div>${x.sport === 'nba' ? '🏀' : '⚽'} ${esc(x.text)} ${x.fair ? `<span class="odds" title="quota giusta">${fmt2(x.fair)}</span>` : x.odds ? `<span class="odds">≈ ${fmt2(x.odds)}</span>` : ''}</div>
+  return `<div class="bitem"><div><div>${ic(x.sport === 'nba' ? 'hoop' : 'ball', 'sport')}${esc(x.text)} ${x.fair ? `<span class="odds" title="quota giusta">${fmt2(x.fair)}</span>` : x.odds ? `<span class="odds">≈ ${fmt2(x.odds)}</span>` : ''}</div>
     <div class="small muted">${esc(x.match)} · ${new Date(x.date).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}${x.p ? ` · stima ${Math.round(x.p * 100)}%` : ''}</div></div>
-    <div class="bside"><span class="pill ${pillCls(x.level)}">${x.level === 'Top' || x.level === 'Fortissimo' ? '💎 ' : ''}${esc(x.level)}</span>${extra}</div></div>`;
+    <div class="bside"><span class="pill ${pillCls(x.level)}">${x.level === 'Top' || x.level === 'Fortissimo' ? ic('gem') : ''}${esc(x.level)}</span>${extra}</div></div>`;
 }
 
 // Quota reale del bookmaker: confronto con la probabilità stimata (valore atteso)
 function evHtml(x) {
   const ev = x.p && x.real ? x.p * x.real - 1 : null;
   const msg = ev == null ? '<span class="muted">Inserisci la quota Bet365 per vedere se conviene</span>'
-    : ev >= 0.03 ? `<span class="win">✅ Valore +${Math.round(ev * 100)}%: la stima (${Math.round(x.p * 100)}%) supera quella del bookmaker (${Math.round(100 / x.real)}%)</span>`
-      : ev >= -0.03 ? `<span class="muted">➖ Nessun vantaggio (${Math.round(ev * 100)}%)</span>`
-        : `<span class="loss">❌ Sconsigliata (${Math.round(ev * 100)}%): il bookmaker la stima meno probabile, di solito ha ragione lui</span>`;
+    : ev >= 0.03 ? `<span class="win">${ic('ok')} Valore +${Math.round(ev * 100)}%: la stima (${Math.round(x.p * 100)}%) supera quella del bookmaker (${Math.round(100 / x.real)}%)</span>`
+      : ev >= -0.03 ? `<span class="muted">${ic('void')} Nessun vantaggio (${Math.round(ev * 100)}%)</span>`
+        : `<span class="loss">${ic('ko')} Sconsigliata (${Math.round(ev * 100)}%): il bookmaker la stima meno probabile, di solito ha ragione lui</span>`;
   return `<div class="small evrow">Quota Bet365 <input class="real-odds" data-real="${esc(x.key)}" inputmode="decimal" placeholder="1,30" value="${x.real ? fmt2(x.real) : ''}" style="width:4.5em"> ${msg}</div>`;
 }
 
@@ -173,7 +192,7 @@ function slipHtml(b) {
     combo = `<div class="small infobox">Doppia: quota ${fmt2(odds)} · ${same ? 'stessa partita: probabilità congiunta da verificare con «Crea scommessa»' : `stima ${Math.round(b[0].p * b[1].p * 100)}% · EV ${Math.round((b[0].p * b[1].p * odds - 1) * 100)}%`}</div>`;
   }
   return b.map(x => itemHtml(x, `<button class="ghost small" data-del="${esc(x.key)}">Rimuovi</button>`) + evHtml(x)).join('') + combo + `
-    <div class="drawer-actions"><button id="slip-save">💾 Giocata: salva nello storico</button><button class="ghost" id="slip-clear">Svuota</button></div>
+    <div class="drawer-actions"><button id="slip-save">${ic('archive')}Giocata: salva nello storico</button><button class="ghost" id="slip-clear">Svuota</button></div>
     <p class="muted small">Quando giochi premi "Salva nello storico": dopo le partite il sito verificherà da solo l'esito. Inserisci la quota Bet365 giocata: serve per misurare il rendimento reale per fascia di quota.</p>`;
 }
 
@@ -210,9 +229,9 @@ function histHtml(h) {
   if (!h.length) return '<p class="muted">Lo storico è vuoto. Dalla scheda "Selezioni" premi "Salva nello storico" quando giochi.</p>';
   const pend = h.filter(x => x.status === 'attesa').length;
   return statsHtml(h) + `
-    <div class="drawer-actions"><button id="hist-verify">🔄 Verifica esiti${pend ? ` (${pend})` : ''}</button><button class="ghost" id="hist-clear">Svuota storico</button></div>
+    <div class="drawer-actions"><button id="hist-verify">${ic('refresh')}Verifica esiti${pend ? ` (${pend})` : ''}</button><button class="ghost" id="hist-clear">Svuota storico</button></div>
     <div id="verify-log" class="small muted"></div>
-    ${h.map(x => { const [ic, lb, cl] = STATUS[x.status] || STATUS.attesa; return itemHtml(x, `<span class="st ${cl}">${ic} ${lb}${x.actual != null ? ` · ${esc(x.actual)}` : ''}</span><button class="ghost small" data-hdel="${esc(x.id)}">✕</button>`); }).join('')}`;
+    ${h.map(x => { const [sic, lb, cl] = STATUS[x.status] || STATUS.attesa; return itemHtml(x, `<span class="st ${cl}">${sic}${lb}${x.actual != null ? ` · ${esc(x.actual)}` : ''}</span><button class="ghost small" data-hdel="${esc(x.id)}" aria-label="Elimina">${ic('x')}</button>`); }).join('')}`;
 }
 
 // ---------- Verifica automatica ----------

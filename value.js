@@ -65,28 +65,49 @@ export function priceInfo({ p, pLow, odds, oddsOther }) {
 export const relLabel = r => (r >= 0.75 ? 'alta' : r >= 0.55 ? 'media' : 'bassa');
 
 // ---------- Classi Calcio: Top · Forte · Interessante · Da evitare ----------
-export function classifyFb({ p, ev, evLow, rel, cons = [] }) {
+// Classe dai DATI (metodo di studio), poi confermata o ridimensionata dalla quota Bet365 se inserita.
+// - quota giusta oltre 2,50: mai Forte/Top, la giocata va nella sezione "Quote alte" a fine studio;
+// - senza quota: Top/Forte se probabilità, affidabilità, forma e criteri del metodo (es. duello sui falli) concordano;
+// - con quota: valore atteso negativo → Da evitare; valore alto può promuovere di una classe.
+export const LONGSHOT = 2.5;
+const rate = w => (w && w.n10 >= 5 ? w.h10 / w.n10 : null);
+export function classifyFb({ p, ev, evLow, rel, cons = [], fair, method = null, win = null }) {
   const major = cons.filter(c => c.sev === 'major'), minor = cons.length - major.length;
   if (rel < 0.33) return { level: FB.NO, why: 'dati insufficienti per una stima affidabile' };
   if (major.length) return { level: FB.NO, why: major[0].text };
-  if (ev == null) return { level: FB.INT, why: 'quota Bet365 da verificare: la classe definitiva dipende dalla quota', pending: true };
-  if (ev < 0) return { level: FB.NO, why: `valore atteso negativo (${Math.round(ev * 100)}%) alla quota disponibile` };
-  if (ev >= 0.06 && evLow >= 0.02 && rel >= 0.7 && minor <= 1 && p >= 0.4) return { level: FB.TOP };
-  if (ev >= 0.03 && evLow >= -0.02 && rel >= 0.55 && minor <= 2) return { level: FB.F };
-  return { level: FB.INT, why: ev < 0.03 ? 'vantaggio piccolo rispetto alla quota' : 'incertezza ancora ampia' };
+  if (ev != null && ev < -0.02) return { level: FB.NO, why: `valore atteso negativo (${Math.round(ev * 100)}%) alla quota disponibile` };
+  if (fair > LONGSHOT) return { level: FB.INT, why: 'quota alta (oltre 2,50): mostrata a parte, non viene classificata Forte o Top', longshot: true, pending: ev == null };
+  const r = rate(win), m = method ? method.score : null;
+  let lv = FB.INT, why = 'probabilità o conferme non sufficienti per Forte';
+  if (p >= 0.66 && rel >= 0.66 && minor === 0 && (m == null ? p >= 0.72 && r != null && r >= 0.8 : m >= 3) && (r == null || r >= 0.6)) { lv = FB.TOP; why = null; }
+  else if (p >= 0.58 && rel >= 0.55 && minor <= 1 && (m == null ? (r == null ? p >= 0.6 : r >= 0.7) : m >= 3 || (m === 2 && p >= 0.68 && rel >= 0.62)) && (r == null || r >= 0.5)) { lv = FB.F; why = null; }
+  else if (m != null && m < 2) why = `metodo: ${m}/3 criteri rispettati`;
+  if (ev != null) {
+    if (ev < 0.01 && lv !== FB.INT) { lv = FB.INT; why = 'la quota Bet365 paga meno della quota giusta: nessun vantaggio'; }
+    else if (ev >= 0.06 && evLow >= 0.02 && lv === FB.F && rel >= 0.68 && minor <= 1) { lv = FB.TOP; why = null; }
+    else if (ev >= 0.04 && lv === FB.INT && p >= 0.5 && rel >= 0.55 && minor <= 1 && (m == null || m >= 2)) { lv = FB.F; why = null; }
+  }
+  return { level: lv, why, pending: ev == null };
 }
 
 // ---------- Classi NBA: Fortissimo · Forte · Medio · Interessante (+ Da evitare) ----------
-export function classifyNba({ p, ev, evLow, rel, cons = [], agree = 0 }) {
+export function classifyNba({ p, ev, evLow, rel, cons = [], agree = 0, fair, win = null }) {
   const major = cons.filter(c => c.sev === 'major'), minor = cons.length - major.length;
   if (rel < 0.33) return { level: NB.NO, why: 'dati insufficienti per una stima affidabile' };
   if (major.length) return { level: NB.NO, why: major[0].text };
-  if (ev == null) return { level: NB.INT, why: 'quota Bet365 da inserire: la classe definitiva dipende dalla quota', pending: true };
-  if (ev < 0) return { level: NB.NO, why: `valore atteso negativo (${Math.round(ev * 100)}%) alla quota inserita` };
-  if (ev >= 0.08 && evLow >= 0.02 && rel >= 0.75 && agree >= 3 && minor === 0 && p >= 0.35) return { level: NB.XX };
-  if (ev >= 0.04 && evLow >= -0.02 && rel >= 0.6 && minor <= 1) return { level: NB.F };
-  if (ev >= 0.015 && rel >= 0.45) return { level: NB.M };
-  return { level: NB.INT, why: 'vantaggio piccolo o incertezza ampia' };
+  if (ev != null && ev < -0.02) return { level: NB.NO, why: `valore atteso negativo (${Math.round(ev * 100)}%) alla quota inserita` };
+  if (fair > LONGSHOT) return { level: NB.INT, why: 'quota alta (oltre 2,50): mostrata a parte, non viene classificata', longshot: true, pending: ev == null };
+  const r = rate(win);
+  let lv = NB.INT, why = 'probabilità o conferme non sufficienti';
+  if (p >= 0.68 && rel >= 0.7 && agree >= 3 && minor === 0 && (r == null || r >= 0.7)) { lv = NB.XX; why = null; }
+  else if (p >= 0.6 && rel >= 0.58 && minor <= 1 && (r == null || r >= 0.6)) { lv = NB.F; why = null; }
+  else if (p >= 0.55 && rel >= 0.45 && (r == null || r >= 0.5)) { lv = NB.M; why = null; }
+  if (ev != null) {
+    if (ev < 0.01 && levelW(lv) > levelW(NB.M)) { lv = NB.M; why = 'la quota inserita paga poco rispetto alla quota giusta'; }
+    else if (ev >= 0.08 && evLow >= 0.02 && lv === NB.F && rel >= 0.72 && minor === 0) { lv = NB.XX; why = null; }
+    else if (ev >= 0.04 && levelW(lv) < levelW(NB.F) && p >= 0.5 && rel >= 0.55 && minor <= 1) { lv = NB.F; why = null; }
+  }
+  return { level: lv, why, pending: ev == null };
 }
 
 // ---------- Fasce di quota (per capire dove il modello sbaglia) ----------

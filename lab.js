@@ -11,6 +11,7 @@ import { store, callApi } from './slip.js';
 import { compactFixture, slimFixture, FINISHED } from './fb-data.js';
 import { analyzeMatch, teamModelsOnly, parseOdds } from './analysis.js';
 import { compactStats, isFinished, analyzeNba } from './nba-analysis.js';
+const ic = (n, cls = '') => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 import { nbPmf } from './prob.js';
 import { DEFAULT_PARAMS } from './fb-models.js';
 
@@ -43,28 +44,28 @@ function render() {
   const calibKey = sport === 'nba' ? 'nba-calib' : 'fa-calib';
   const calib = store.get(calibKey);
   root.innerHTML = `
-    <button class="ghost" id="lab-back">← Partite</button>
+    <button class="ghost" id="lab-back">${ic('back')}Partite</button>
     <div class="card" style="margin-top:12px">
-      <h2 class="section-title" style="margin-top:0">🧪 Verifica del modello · ${sport === 'nba' ? 'NBA' : 'Calcio'}</h2>
+      <h2 class="section-title" style="margin-top:0">${ic('flask')}Verifica del modello · ${sport === 'nba' ? 'NBA' : 'Calcio'}</h2>
       <p class="small muted">Ogni previsione generata dall'app (anche quelle non giocate) viene registrata prima della partita e verificata dopo. Così si capisce se le probabilità sono giuste (calibrazione) e se le giocate scelte hanno valore. Non conta solo la percentuale di successo.</p>
     </div>
-    <h3 class="section-title">1 · Previsioni registrate</h3>
+    <h3 class="section-title">${ic('db')}1 · Previsioni registrate</h3>
     <div class="card small">Registrate: <b>${all.length}</b> · verificate: <b>${resolved.length}</b> · in attesa: <b>${pending.length}</b>
-      <div class="drawer-actions"><button id="lab-verify" ${S.busy ? 'disabled' : ''}>🔄 Verifica esiti</button><button class="ghost" id="lab-clear">Azzera registro</button></div>
+      <div class="drawer-actions"><button id="lab-verify" ${S.busy ? 'disabled' : ''}>${ic('refresh')}Verifica esiti</button><button class="ghost" id="lab-clear">Azzera registro</button></div>
       <div id="lab-log" class="muted"></div></div>
     ${resolved.length ? report(resolved.map(toRow), 'Registro (partite reali)') : '<p class="muted small">Il rapporto compare dopo le prime partite verificate.</p>'}
-    <h3 class="section-title">2 · Calibrazione</h3>
+    <h3 class="section-title">${ic('calib')}2 · Calibrazione</h3>
     <div class="card small">${calib ? `Calibrazione appresa attiva (${Object.entries(calib).map(([k, v]) => `${esc(k)}: a ${f2(v.a)}, b ${f2(v.b)}, ${v.n} esiti`).join(' · ')}).` : 'Calibrazione prudente di base (le probabilità vengono leggermente avvicinate al 50%).'}
-      <div class="drawer-actions"><button id="lab-fit" ${resolved.length + (S.replay?.rows.length || 0) < 150 ? 'disabled' : ''}>📐 Applica calibrazione appresa</button><button class="ghost" id="lab-unfit">Torna a quella prudente</button></div>
+      <div class="drawer-actions"><button id="lab-fit" ${resolved.length + (S.replay?.rows.length || 0) < 150 ? 'disabled' : ''}>${ic('calib')}Applica calibrazione appresa</button><button class="ghost" id="lab-unfit">Torna a quella prudente</button></div>
       <div class="muted">Servono almeno 150 esiti (registro + simulazione). Per ogni mercato con abbastanza dati l'app stima quanto correggere le probabilità.</div></div>
-    <h3 class="section-title">3 · Simulazione su partite passate</h3>
-    ${sport === 'nba' ? `<div class="card small"><div class="row"><select id="bt-days"><option value="7">ultimi 7 giorni</option><option value="14" selected>ultimi 14 giorni</option><option value="21">ultimi 21 giorni</option></select><button id="bt-go" ${S.busy ? 'disabled' : ''}>▶ Avvia</button></div>
+    <h3 class="section-title">${ic('play')}3 · Simulazione su partite passate</h3>
+    ${sport === 'nba' ? `<div class="card small"><div class="row"><select id="bt-days"><option value="7">ultimi 7 giorni</option><option value="14" selected>ultimi 14 giorni</option><option value="21">ultimi 21 giorni</option></select><button id="bt-go" ${S.busy ? 'disabled' : ''}>${ic('play')}Avvia</button></div>
       <div class="muted">Circa 30 richieste API-NBA la prima volta (statistiche stagionali delle squadre), poi restano in memoria. Gli assenti di ogni partita sono ricavati da chi ha giocato davvero (come un injury report perfetto): l'affidabilità reale sarà un po' più bassa.</div></div>`
     : `<div class="card small"><div class="row"><select id="bt-league">${(S.leagues.length ? S.leagues : [{ id: 135, name: 'Serie A', country: 'Italy' }, { id: 39, name: 'Premier League', country: 'England' }, { id: 78, name: 'Bundesliga', country: 'Germany' }, { id: 140, name: 'La Liga', country: 'Spain' }, { id: 61, name: 'Ligue 1', country: 'France' }])
       .map(l => `<option value="${l.id}">${esc(l.country)} · ${esc(l.name)}</option>`).join('')}</select>
       <input type="number" id="bt-season" value="${new Date().getMonth() >= 6 ? new Date().getFullYear() : new Date().getFullYear() - 1}" style="max-width:6.5em">
       <select id="bt-rounds"><option value="3">ultime 3 giornate</option><option value="5" selected>ultime 5 giornate</option><option value="8">ultime 8 giornate</option></select>
-      <button id="bt-go" ${S.busy ? 'disabled' : ''}>▶ Avvia</button></div>
+      <button id="bt-go" ${S.busy ? 'disabled' : ''}>${ic('play')}Avvia</button></div>
       <div class="muted">Usa solo le partite di quel campionato. Richieste: 1 + una ogni 20 partite giocate (poi restano in memoria). Formazioni: quelle ufficiali di ogni partita (disponibili un'ora prima). Quote storiche non disponibili gratuitamente per corner e giocatori: il rendimento reale si misura con il registro.</div></div>`}
     <div id="bt-out">${S.replay ? report(S.replay.rows, `Simulazione: ${esc(S.replay.label)}`) + tuneHtml() : ''}</div>`;
   root.querySelector('#lab-back').onclick = S.onBack;
@@ -77,7 +78,7 @@ function render() {
   root.querySelector('#tune-reset')?.addEventListener('click', () => { localStorage.removeItem('fa-params'); S.tune && (S.tune.applied = false); render(); });
 }
 const toRow = x => ({ p: x.p, pModel: x.pModel ?? x.p, y: x.y, family: x.family, level: x.level, odds: x.odds > 1 ? x.odds : null, closing: x.closing || null, ts: Date.parse(x.kickoff), fair: x.fair, shown: x.shown });
-const log = m => { const el = S.root.querySelector('#lab-log') || S.root.querySelector('#bt-out'); if (el) el.innerHTML = `<div class="tl">&gt; ${esc(m)}</div>`; };
+const log = m => { const el = S.root.querySelector('#lab-log') || S.root.querySelector('#bt-out'); if (el) el.innerHTML = `<div class="tl">${esc(m)}</div>`; };
 
 // ---------- Rapporto ----------
 function report(rows, title) {
@@ -103,7 +104,7 @@ function report(rows, title) {
     diag = d < -0.04 ? `Le selezioni "sicure" (stima ≥ 67%, quota giusta ≤ 1,50) sono riuscite il ${pct(ls.hit)} contro una stima media del ${pct(ls.meanP)}: <b>probabilità sovrastimate di ${Math.round(-d * 100)} punti</b>. Applica la calibrazione appresa.`
       : `Sulle selezioni con stima ≥ 67% la calibrazione regge (${pct(ls.meanP)} stimato, ${pct(ls.hit)} reale).${lowReal.withOdds >= 20 ? (lowReal.roi < 0 ? ` Con le quote reali però il rendimento è ${sgn(lowReal.roi)}: <b>il problema è la selezione</b> (quote troppo basse rispetto alla probabilità, margine del bookmaker), non la stima.` : ` Con le quote reali il rendimento è ${sgn(lowReal.roi)}.`) : ' Inserisci le quote Bet365 giocate per capire se il problema è la selezione.'}`;
   } else diag = 'Servono almeno 30 selezioni con stima ≥ 67% per giudicare le quote basse.';
-  return `<h3 class="section-title">📊 ${title}</h3>
+  return `<h3 class="section-title">${ic('chart')}${title}</h3>
   <div class="card small">
     <div class="kpis">
       <div class="kpi"><div class="v">${all.n}</div><div class="l">esiti</div></div>
@@ -290,10 +291,10 @@ function tuneHtml() {
   const t = S.tune;
   if (!t) return '';
   const gain = (t.best.ll - t.def.ll) / t.n;
-  return `<h3 class="section-title">⚙ Taratura dei parametri</h3><div class="card small">
+  return `<h3 class="section-title">${ic('sliders')}Taratura dei parametri</h3><div class="card small">
     Su ${t.matches} partite (${t.n} valori di tiri, corner, falli…) l'impostazione che spiega meglio i dati reali è: <b>peso casa/trasferta ${Math.round(t.best.vw * 100)}%</b> (manuale: 25%) e <b>effetto della forza ×${f2(1 / t.best.ds)}</b> rispetto al valore di partenza.
     ${gain < 0.002 ? '<div class="muted">La differenza con le impostazioni del manuale (75/25) è trascurabile: restano valide.</div>' : `<div>Miglioramento medio della verosimiglianza: ${f3(gain)} per valore.</div>`}
-    <div class="drawer-actions"><button id="tune-apply" ${t.applied ? 'disabled' : ''}>${t.applied ? '✓ Applicata' : 'Applica questa taratura'}</button><button class="ghost" id="tune-reset">Torna al manuale</button></div>
+    <div class="drawer-actions"><button id="tune-apply" ${t.applied ? 'disabled' : ''}>${t.applied ? ic('check') + 'Applicata' : 'Applica questa taratura'}</button><button class="ghost" id="tune-reset">Torna al manuale</button></div>
     <div class="muted">Una sola stagione e poche giornate possono ingannare: applica la taratura solo se si ripete su più campionati.</div></div>`;
 }
 

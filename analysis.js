@@ -16,12 +16,12 @@ import { METRICS, mergeParams, teamSample, teamMetricModel, blendMarket, linePro
 import { PLAYER_MARKETS, projectPlayers, playerLineProb, squad, zoneBaselines, realDuels } from './fb-players.js';
 import { cardsModule } from './fb-cards.js';
 import { streaksModule } from './fb-streaks.js';
-import { calibrate, priceInfo, classifyFb, relLabel, FB, LEVEL_W, levelW, bestDouble } from './value.js';
+import { calibrate, priceInfo, classifyFb, relLabel, FB, LEVEL_W, levelW, bestDouble, LONGSHOT } from './value.js';
 import { clamp, meanOf, nbAtLeast, nbMedian } from './prob.js';
 
 export { FINISHED, TEAM_METRICS, compactFixture, gridFromLineups, slimFixture, PLAYER_MARKETS, LEVEL_W };
 export const LEVELS = FB;
-export const MODEL_VERSION = 'calcio-11.0';
+export const MODEL_VERSION = 'calcio-12.0';
 export const r1 = v => Math.round(v * 10) / 10;
 const fmt = v => String(r1(v)).replace('.', ',');
 const pct = p => Math.round(p * 100) + '%';
@@ -102,6 +102,53 @@ const ouOdds = (pairs, dir, k) => {
   return p ? { odds: dir === 'over' ? p.over : p.under, other: dir === 'over' ? p.under : p.over } : null;
 };
 
+// ---------- Metodo di studio dei giocatori (regole semplici e verificabili) ----------
+// Falli fatti: media ≥ linea+0,2 (1+ → 1,2) · l'avversario diretto subisce ≥ 1,5 falli/90 · fallo in almeno 2 precedenti su 3.
+// Falli subiti: media ≥ linea+0,5 (1+ → 1,5) · l'avversario diretto commette ≥ 1,2 falli/90 · precedenti 2 su 3.
+// Tiri, tiri in porta, fuorigioco: media ≥ linea+0,2 · l'avversario concede più della media a quel ruolo (×1,10) · precedenti 2 su 3.
+// Senza almeno 2 precedenti, il terzo criterio è la forma: linea raggiunta in almeno 7 delle ultime 10.
+function studyMethod(mk, k, mm, pr, win) {
+  const avg = mm.rawAvg ?? 0;
+  const f = v => String(Math.round(v * 10) / 10).replace('.', ',');
+  const items = [];
+  if (mk === 'foulsC' || mk === 'foulsD') {
+    const need = mk === 'foulsC' ? k + 0.2 : k + 0.5;
+    items.push({ ok: avg >= need, short: `media ${f(avg)}`, text: `media ${f(avg)} ${mk === 'foulsC' ? 'falli fatti' : 'falli subiti'} a partita (serve ${f(need)})` });
+    const fac = pr.facing || [];
+    if (fac.length) {
+      const v = meanOf(fac.map(o => (mk === 'foulsC' ? o.fd : o.fc) || 0)), thr = mk === 'foulsC' ? 1.5 : 1.2;
+      items.push({ ok: v >= thr, short: `${fac.map(o => o.name).join('/')} ${mk === 'foulsC' ? 'subisce' : 'commette'} ${f(v)}`, text: `avversario diretto ${fac.map(o => o.name).join(' / ')}: ${mk === 'foulsC' ? 'subisce' : 'commette'} ${f(v)} falli/90 (serve ${f(thr)})` });
+    } else items.push({ ok: false, short: 'avversario non identificato', text: 'avversario diretto non identificato' });
+  } else {
+    const need = k + 0.2;
+    items.push({ ok: avg >= need, short: `media ${f(avg)}`, text: `media ${f(avg)} a partita (serve ${f(need)})` });
+    items.push({ ok: (mm.prim ?? 1) >= 1.1, short: `avversario ×${f(mm.prim ?? 1)}`, text: `l'avversario concede ×${f(mm.prim ?? 1)} rispetto alla media del ruolo (serve ×1,1)` });
+  }
+  const hv = mm.hVals || [];
+  if (hv.length >= 2) {
+    const hh = hv.filter(v => v >= k).length;
+    items.push({ ok: hh >= Math.ceil(hv.length * 2 / 3), short: `precedenti ${hh}/${hv.length}`, text: `precedenti contro questo avversario: ${hh}/${hv.length} (servono 2 su 3)` });
+  } else {
+    const ok = win.n10 >= 6 && win.h10 / win.n10 >= 0.7;
+    items.push({ ok, short: `forma ${win.h10}/${win.n10}`, text: `pochi precedenti: forma ${win.h10}/${win.n10} nelle ultime 10 (servono 7)` });
+  }
+  return { score: items.filter(x => x.ok).length, items };
+}
+
+// Mercati di squadra: linea rispettata in almeno 7 su 10 dalla squadra · nelle partite dell'avversario · precedenti 2 su 3 (o ultime 10 grezze ≥ 7)
+function teamMethod(sel) {
+  const ok = (x, n) => n >= 5 && x / n >= 0.7;
+  const test = v => (sel.dir === 'over' ? v >= sel.k : v <= sel.k);
+  const items = [
+    { ok: ok(sel.fo.h, sel.fo.n), short: `${sel.fo.name} ${sel.fo.h}/${sel.fo.n}`, text: `partite di ${sel.fo.name}: linea rispettata ${sel.fo.h}/${sel.fo.n} (almeno 70%)` },
+    { ok: ok(sel.fp.h, sel.fp.n), short: `${sel.fp.name} ${sel.fp.h}/${sel.fp.n}`, text: `partite di ${sel.fp.name}: linea rispettata ${sel.fp.h}/${sel.fp.n} (almeno 70%)` },
+  ];
+  const hv = sel.h2h || [];
+  if (hv.length >= 2) { const hh = hv.filter(test).length; items.push({ ok: hh >= Math.ceil(hv.length * 2 / 3), short: `precedenti ${hh}/${hv.length}`, text: `precedenti: ${hh}/${hv.length} (servono 2 su 3)` }); }
+  else items.push({ ok: ok(sel.raw.h, sel.raw.n), short: `ultime 10 ${sel.raw.h}/${sel.raw.n}`, text: `pochi precedenti: ultime 10 grezze ${sel.raw.h}/${sel.raw.n} (servono 7)` });
+  return { score: items.filter(x => x.ok).length, items };
+}
+
 // ---------- Selezione: prezzo, affidabilità, classe ----------
 function finalize(sel, ctx) {
   sel.key = sigKey(sel);
@@ -115,9 +162,12 @@ function finalize(sel, ctx) {
   const majors = sel.cons.filter(c => c.sev === 'major').length, minors = sel.cons.length - majors;
   sel.rel = clamp((sel.relBase ?? 0.6) - 0.07 * minors - 0.22 * majors, 0, 1);
   sel.relLabel = relLabel(sel.rel);
-  const c = classifyFb({ p: sel.p, ev: sel.ev, evLow: sel.evLow, rel: sel.rel, cons: sel.cons });
-  sel.level = c.level; sel.why = c.why || null; sel.pending = !!c.pending;
-  sel.score = sel.ev != null ? Math.round(clamp(55 + 320 * sel.ev, 0, 100)) : Math.round(clamp(100 * (0.55 * sel.p + 0.45 * sel.rel) - 6 * minors, 0, 100));
+  const win = sel.win || (sel.raw ? { h10: sel.raw.h, n10: sel.raw.n } : null);
+  if (sel.type === 'team' && sel.fo && !sel.method) sel.method = teamMethod(sel);
+  const c = classifyFb({ p: sel.p, ev: sel.ev, evLow: sel.evLow, rel: sel.rel, cons: sel.cons, fair: sel.fair, method: sel.method, win });
+  sel.level = c.level; sel.why = c.why || null; sel.pending = !!c.pending; sel.longshot = !!c.longshot;
+  const mBonus = sel.method ? 6 * sel.method.score - 6 : 0;
+  sel.score = sel.ev != null ? Math.round(clamp(55 + 320 * sel.ev + mBonus, 0, 100)) : Math.round(clamp(100 * (0.55 * sel.p + 0.45 * sel.rel) - 6 * minors + mBonus, 0, 100));
   return sel;
 }
 const better = (a, b) => (levelW(b.level) - levelW(a.level)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.score - a.score);
@@ -370,6 +420,8 @@ export function analyzeMatch(input) {
           if (hh === mm.hVals.length) pros.push(`precedenti contro ${pr.team === names.A ? names.B : names.A}: ${hh}/${mm.hVals.length}`);
           else if (hh === 0) cons.push({ sev: 'minor', text: `precedenti contro questo avversario: 0/${mm.hVals.length}` });
         }
+        const method = studyMethod(mk, k, mm, pr, win);
+        if (method) { if (method.score >= 2) pros.unshift(`metodo ${method.score}/3: ${method.items.filter(x => x.ok).map(x => x.short).join(' · ')}`); }
         if (mm.refv != null && (mk === 'foulsC' || mk === 'foulsD')) { if (mm.refv > 0) pros.push('arbitro che fischia sopra la media'); else if (mm.refv < 0) cons.push({ sev: 'minor', text: 'arbitro che fischia sotto la media' }); }
         const sel = finalize({
           type: 'player', group: 'player', family: 'player:' + mk, mkey: mk, k, side: scope, prio: mk === 'shots' ? PRIO.pshots : mk === 'sot' ? PRIO.sot : mk === 'offsides' ? PRIO.offsides : PRIO.fouls,
@@ -377,7 +429,7 @@ export function analyzeMatch(input) {
           p, pLow, pHigh, pModel: lp.p, pPlay: lp.pPlay, lam: r1(mm.lam), rate90: mm.rate90, prim: mm.prim, primText: mm.primText, primLabel: mm.primLabel, teamR: mm.teamR,
           avg: r1(mm.rawAvg), avgMin: pr.avgMin, projMin: Math.round(pr.projMin), tit: pr.tit, win, games: pr.games, series: vals.slice(0, 10).reverse(), thr: k,
           relBase: clamp(0.3 * Math.min(1, pr.n / 12) + 0.25 * (pr.tit.official ? 1 : pr.tit.pStart) + 0.2 * ratingQ + 0.15 * (pr.facing.length || mk === 'shots' || mk === 'sot' || mk === 'offsides' ? 1 : 0.6) + 0.1 * Math.min(1, pr.starts.reduce((s, a) => s + a.min, 0) / 1000), 0, 1),
-          cons, pros, spec: { type: 'player', pid: pr.id, mkey: mk, k },
+          cons, pros, method, spec: { type: 'player', pid: pr.id, mkey: mk, k },
         }, ctx);
         sel.text = `${fmt(mm.rate90)} ${def.unit}/90 → attesi ≈${fmt(mm.lam)} in ${Math.round(pr.projMin)}'. ${mm.primText}. Probabilità ${pct(sel.p)} se gioca (intervallo ${pct(sel.pLow)}–${pct(sel.pHigh)}).`;
         lines.push(sel);
@@ -423,7 +475,7 @@ export function analyzeMatch(input) {
     sel.text = `${c.reasons[0]}. ${c.mainText} Probabilità ${pct(sel.p)} (intervallo ${pct(sel.pLow)}–${pct(sel.pHigh)}) · score di rischio ${c.score}/100.`;
     return sel;
   });
-  for (const c of cards.slice(0, 6)) if (c.p >= 0.2) sels.push(c);
+  // l'ammonito è una sezione a parte (senza classe): non entra nella classifica dei segnali
 
   // === Ritardi statistici ===
   let streaks = { top: [], scanned: 0 };
@@ -444,13 +496,20 @@ export function analyzeMatch(input) {
   // ----- ordinamenti e gruppi -----
   const shown = sels.filter(s => !s.hidden);
   const avoid = sels.filter(s => s.hidden || s.level === FB.NO).sort((a, b) => b.p - a.p).slice(0, 12);
-  const visible = shown.filter(s => s.level !== FB.NO);
+  // quote alte (quota giusta oltre 2,50): a parte, a fine studio
+  const longshots = [...shown, ...valueSels].filter(s => s.longshot && s.level !== FB.NO && s.p >= 0.25)
+    .filter((s, i, arr) => arr.findIndex(x => x.key === s.key) === i).sort((a, b) => (b.p * b.rel) - (a.p * a.rel)).slice(0, 4);
+  const visible = shown.filter(s => s.level !== FB.NO && !s.longshot);
+  // al massimo 2 Top per partita: gli altri restano Forte
+  visible.filter(s => s.level === FB.TOP).sort(better).slice(2).forEach(s => { s.level = FB.F; s.why = 'già due Top in questa partita'; });
   const best = visible.filter(s => levelW(s.level) >= 4).sort(better);
   const byPrio = {};
   for (const s of visible) (byPrio[s.prio] ||= []).push(s);
   for (const k of Object.keys(byPrio)) byPrio[k].sort(better);
   const uncertain = visible.filter(s => s.type === 'player' && s.tit && !s.tit.official && s.tit.pStart < 0.8 && s.p >= 0.55).sort(better);
-  const value = valueSels.filter(s => s.level !== FB.NO).sort(better);
+  const value = valueSels.filter(s => s.level !== FB.NO && !s.longshot).sort(better);
+  // i 10 segnali migliori della partita (classifica unica)
+  const top10 = [...visible, ...value].filter((s, i, arr) => arr.findIndex(x => x.key === s.key) === i).sort(better).slice(0, 10);
 
   // ----- doppia della partita -----
   const cand = [...visible.filter(s => s.group !== 'goals' || s.p >= 0.45), ...value].filter((s, i, arr) => arr.findIndex(x => x.key === s.key) === i);
@@ -479,7 +538,7 @@ export function analyzeMatch(input) {
 
   return {
     version: MODEL_VERSION, names, ids: { A: hId, B: aId }, isCup, params,
-    selections: sels, visible, best, byPrio, value, avoid, uncertain, goals, cards, streaks, double,
+    selections: sels, visible, best, byPrio, value, avoid, uncertain, goals, cards, streaks, double, top10, longshots,
     team, table, duels: realDuels(sqA, sqB, names.A, names.B, zoneBase).map(d => ({ ...d, a: { ...d.a, fd: r1(d.a.fd), drib: r1(d.a.drib) }, d: { ...d.d, fc: r1(d.d.fc) } })),
     warnings, info, dataInfo, noValue, ratings: dataInfo.rating,
     A: { recs: sA }, B: { recs: sB },

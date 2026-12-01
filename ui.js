@@ -1,9 +1,14 @@
-// Elementi grafici condivisi tra Calcio e NBA: filtri, caricamento stile terminale, numeri animati,
-// mini barre, classi, quote Bet365 e valore atteso, motivazioni favorevoli/contrarie.
+// Elementi grafici condivisi tra Calcio e NBA: icone, filtri, elaborazione a passi, numeri animati,
+// mini barre, classi, banda di probabilità, quote Bet365 e valore atteso, motivazioni favorevoli/contrarie.
+// Solo interfaccia: nessun calcolo del motore statistico vive qui.
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt2 = v => Number(v).toFixed(2).replace('.', ',');
 const pct = p => (p == null ? '–' : Math.round(p * 100) + '%');
+
+// ---------- Icone (sprite SVG incluso nelle pagine) ----------
+export const icon = (n, cls = '') => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+export const markSvg = (cls = 'mark') => `<svg class="${cls}" viewBox="0 0 48 48" aria-hidden="true"><use href="#bl-mark"/></svg>`;
 
 // ---------- Impostazioni salvate ----------
 const KEY = 'fa-settings';
@@ -22,7 +27,7 @@ export function saveSettings(patch) {
 // ---------- Classi ----------
 const LVL_CLS = { Top: 'top', Fortissimo: 'top', 'Molto forte': 'mf', Forte: 'f', Medio: 'b', Buona: 'b', Interessante: 'int', 'Da evitare': 'no' };
 export const pillClass = l => LVL_CLS[l] || 'int';
-export const pill = (l, pending = false) => `<span class="pill ${pillClass(l)}">${l === 'Top' || l === 'Fortissimo' ? '💎 ' : l === 'Da evitare' ? '🚫 ' : ''}${esc(l)}${pending ? ' · ⏳ quota' : ''}</span>`;
+export const pill = (l, pending = false) => `<span class="pill ${pillClass(l)}">${l === 'Top' || l === 'Fortissimo' ? icon('gem') : l === 'Da evitare' ? icon('ban') : ''}${esc(l)}${pending ? `<span class="pend" title="Manca la quota Bet365: la classe è provvisoria">${icon('hourglass')}quota</span>` : ''}</span>`;
 const W = { Top: 5, Fortissimo: 5, 'Molto forte': 4, Forte: 4, Medio: 3, Buona: 2, Interessante: 2, 'Da evitare': 0 };
 // filtro: all = tutto tranne "da evitare" · avoid = anche da evitare · strong = Forte e sopra · medio (NBA) · top = solo Top/Fortissimo
 export function applyLevel(level, f) {
@@ -41,19 +46,40 @@ export function levelSeg(cur, sport) {
 }
 
 // ---------- Quota Bet365, valore atteso ----------
-export function oddsBox(s, key) {
+// Criteri del metodo di studio (falli, tiri…): ✓ rispettato, ✗ no
+export function methodChips(s) {
+  if (!s.method) return '';
+  return `<div class="method" title="Metodo di studio: ${s.method.score} criteri su 3"><span class="mlabel">Metodo ${s.method.score}/3</span>${s.method.items.map(x => `<span class="mchip ${x.ok ? 'ok' : ''}" title="${esc(x.text)}">${icon(x.ok ? 'check' : 'x')}${esc(x.short)}</span>`).join('')}</div>`;
+}
+export const longPill = () => `<span class="pill long" title="Quota giusta oltre 2,50: non viene classificata">${icon('trend')}Quota alta</span>`;
+export function oddsBox(s, key, opts = {}) {
   const user = s.oddsSrc === 'utente';
   const ev = s.ev;
   const msg = ev == null
-    ? `<span class="muted">Inserisci la quota: Forte da <b>${fmt2(s.targetForte)}</b>, ${String(s.family || '').startsWith('nba') ? 'Fortissimo' : 'Top'} da <b>${fmt2(s.targetTop)}</b></span>`
+    ? (opts.noClass || s.longshot ? `<span class="muted">Inserisci la quota Bet365 per vedere il valore atteso (conviene sopra <b>${fmt2(s.target)}</b>)</span>`
+      : `<span class="muted">Quota Bet365 facoltativa: conferma la classe e calcola il valore (conviene sopra <b>${fmt2(s.target)}</b>)</span>`)
     : `<span class="${ev >= 0.03 ? 'okc' : ev >= 0 ? 'muted' : 'badc'}">EV <b>${ev >= 0 ? '+' : ''}${Math.round(ev * 100)}%</b> · prudente ${s.evLow >= 0 ? '+' : ''}${Math.round(s.evLow * 100)}% · implicita ${pct(s.implied)}${s.pMkt != null ? ` (senza margine ${pct(s.pMkt)})` : ''} · edge ${s.edge >= 0 ? '+' : ''}${Math.round(s.edge * 100)} punti</span>`;
-  return `<div class="oddsrow"><label>Quota Bet365 <input class="odds-in" data-okey="${esc(key)}" inputmode="decimal" placeholder="${s.odds && !user ? fmt2(s.odds) : '1,85'}" value="${user ? fmt2(s.odds) : ''}"></label>
+  return `<div class="oddsrow"><label>Quota Bet365 <input class="odds-in" data-okey="${esc(key)}" inputmode="decimal" placeholder="${s.odds && !user ? fmt2(s.odds) : 'es. 1,85'}" value="${user ? fmt2(s.odds) : ''}"></label>
     ${s.odds && !user ? `<span class="small muted">API: <b>${fmt2(s.odds)}</b></span>` : ''}${msg}</div>`;
 }
 export function factorList(s, max = 3) {
   const pros = (s.pros || []).slice(0, max), cons = (s.cons || []).slice(0, max + 1);
   if (!pros.length && !cons.length) return '';
-  return `<div class="facts">${cons.map(c => `<div class="fact bad ${c.sev === 'major' ? 'major' : ''}">✗ ${esc(c.text)}</div>`).join('')}${pros.map(p => `<div class="fact good">✓ ${esc(p)}</div>`).join('')}</div>`;
+  return `<div class="facts">${cons.map(c => `<div class="fact bad ${c.sev === 'major' ? 'major' : ''}">${icon('x')}<span>${esc(c.text)}</span></div>`).join('')}${pros.map(p => `<div class="fact good">${icon('check')}<span>${esc(p)}</span></div>`).join('')}</div>`;
+}
+
+// ---------- Banda di probabilità: stima, intervallo 80% e prezzo del bookmaker ----------
+// Mostra solo valori già calcolati dal motore (p, pLow, pHigh, implied): nessun nuovo calcolo.
+export function probGauge(s) {
+  if (s == null || s.p == null) return '';
+  const c = v => Math.max(0, Math.min(100, v * 100));
+  const p = c(s.p), lo = s.pLow != null ? c(s.pLow) : null, hi = s.pHigh != null ? c(s.pHigh) : null;
+  const m = s.implied != null && s.odds > 1 ? c(s.implied) : null;
+  const state = m == null ? '' : p >= m ? 'pos' : 'neg';
+  const gap = m == null ? '' : `<i class="gap" style="left:${Math.min(p, m)}%;width:${Math.abs(p - m)}%"></i>`;
+  return `<div class="gauge ${state}" title="Punto = probabilità stimata · fascia = intervallo all'80%${m != null ? ' · linea arancio = probabilità implicita nella quota Bet365' : ''}">
+    <i class="tr"></i>${lo != null && hi != null ? `<i class="band" style="left:${lo}%;width:${Math.max(1, hi - lo)}%"></i>` : ''}${gap}${m != null ? `<i class="mk" style="left:${m}%"></i>` : ''}<i class="pt" style="left:${p}%"></i></div>
+    <div class="gauge-legend"><span>0%</span>${m != null ? `<span class="mkl">quota ${fmt2(s.odds)} = ${pct(s.implied)}</span>` : '<span>intervallo all\'80%</span>'}<span>100%</span></div>`;
 }
 
 // ---------- "Mostra tutti" ----------
@@ -67,9 +93,9 @@ export function bindMore(root, rerender) {
   root.querySelectorAll('[data-more]').forEach(b => b.addEventListener('click', () => { expanded.add(b.dataset.more); rerender(); }));
 }
 
-// ---------- Caricamento stile terminale ----------
+// ---------- Elaborazione: elenco dei passi reali del motore ----------
 export function terminal(view, title) {
-  view.innerHTML = `<div class="term"><div class="term-head"><i></i><i></i><i></i><span>${esc(title)}</span></div><div class="term-body"></div></div>`;
+  view.innerHTML = `<div class="term" role="status" aria-live="polite"><div class="term-head">${icon('nodes')}<span><b>Elaborazione in corso</b><small>${esc(title)}</small></span></div><div class="term-body"></div></div>`;
   const body = view.querySelector('.term-body');
   let last = null;
   return {
@@ -77,7 +103,7 @@ export function terminal(view, title) {
       if (last) last.classList.add('done');
       last = document.createElement('div');
       last.className = 'tl';
-      last.textContent = '> ' + msg;
+      last.textContent = msg;
       body.appendChild(last);
     },
   };
@@ -114,45 +140,79 @@ export function bars(series, k, dir = 'over') {
 
 export const oddsChip = o => (o ? `<span class="odds" title="Quota giusta = 1 / probabilità">${fmt2(o)}</span>` : '');
 
-// ---------- Sfondo animato: rete di punti luminosi ----------
+// ---------- Sfondo: rete neurale che si attiva SOLO con attività reale ----------
+// A riposo è un'immagine ferma (nessun consumo di batteria). Si anima quando ci sono richieste di dati
+// in corso (evento 'betlab:net' inviato da callApi) e si spegne poco dopo la fine.
 (function startBackground() {
-  if (typeof document === 'undefined' || document.getElementById('bgfx')) return;
-  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (typeof document === 'undefined' || document.getElementById('bgfx') || typeof window.matchMedia !== 'function') return;
   const c = document.createElement('canvas');
+  if (!c.getContext) return;
   c.id = 'bgfx';
   document.body.prepend(c);
   const ctx = c.getContext('2d');
-  const color = getComputedStyle(document.body).getPropertyValue('--accent').trim() || '#00e5ff';
-  let Wd, H, pts;
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let W = 0, H = 0, pts = [], edges = [], pulses = [], energy = 0, busy = false, raf = 0, last = 0;
   const init = () => {
-    Wd = c.width = innerWidth; H = c.height = innerHeight;
-    const n = Wd < 600 ? 28 : 64;
-    pts = Array.from({ length: n }, () => ({ x: Math.random() * Wd, y: Math.random() * H, vx: (Math.random() - .5) * .35, vy: (Math.random() - .5) * .35 }));
-  };
-  init();
-  addEventListener('resize', init);
-  const tick = () => {
-    ctx.clearRect(0, 0, Wd, H);
-    for (const p of pts) { p.x += p.vx; p.y += p.vy; if (p.x < 0 || p.x > Wd) p.vx *= -1; if (p.y < 0 || p.y > H) p.vy *= -1; }
-    ctx.strokeStyle = color; ctx.fillStyle = color;
-    for (let i = 0; i < pts.length; i++) {
-      for (let j = i + 1; j < pts.length; j++) {
-        const dx = pts[i].x - pts[j].x, dy = pts[i].y - pts[j].y, d = Math.hypot(dx, dy);
-        if (d < 140) { ctx.globalAlpha = (1 - d / 140) * .35; ctx.beginPath(); ctx.moveTo(pts[i].x, pts[i].y); ctx.lineTo(pts[j].x, pts[j].y); ctx.stroke(); }
-      }
-      ctx.globalAlpha = .8; ctx.beginPath(); ctx.arc(pts[i].x, pts[i].y, 1.6, 0, Math.PI * 2); ctx.fill();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    W = document.documentElement.clientWidth || innerWidth; H = innerHeight; c.width = W * dpr; c.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const n = W < 640 ? 26 : 54;
+    let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    pts = Array.from({ length: n }, () => ({ x: rnd() * W, y: rnd() * H * 0.92, r: 0.8 + rnd() * 1.3 }));
+    edges = [];
+    for (let i = 0; i < n; i++) {
+      const near = pts.map((q, j) => [j, Math.hypot(q.x - pts[i].x, q.y - pts[i].y)]).filter(([j]) => j !== i).sort((a, b) => a[1] - b[1]).slice(0, 2);
+      for (const [j, d] of near) if (d < (W < 640 ? 190 : 260) && !edges.some(e => (e[0] === j && e[1] === i))) edges.push([i, j]);
     }
-    requestAnimationFrame(tick);
+    draw();
   };
-  requestAnimationFrame(tick);
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    const k = energy;
+    ctx.lineWidth = 1;
+    for (const [i, j] of edges) {
+      const a = pts[i], b = pts[j], fade = 1 - Math.min(1, a.y / H) * 0.7;
+      ctx.strokeStyle = `rgba(91,134,255,${(0.06 + 0.14 * k) * fade})`;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+    for (const p of pts) {
+      const fade = 1 - Math.min(1, p.y / H) * 0.7;
+      ctx.fillStyle = `rgba(160,220,255,${(0.22 + 0.4 * k) * fade})`;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.283); ctx.fill();
+    }
+    for (const q of pulses) {
+      const [i, j] = edges[q.e], a = pts[i], b = pts[j], t = q.t;
+      const x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, 9);
+      g.addColorStop(0, `rgba(59,224,240,${0.9 * k})`); g.addColorStop(1, 'rgba(59,224,240,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, 9, 0, 6.283); ctx.fill();
+    }
+  }
+  function tick(t) {
+    const dt = Math.min(50, t - (last || t)); last = t;
+    energy += ((busy ? 1 : 0) - energy) * Math.min(1, dt / (busy ? 260 : 700));
+    if (busy && edges.length && pulses.length < (W < 640 ? 5 : 10) && Math.random() < 0.12) pulses.push({ e: Math.floor(Math.random() * edges.length), t: 0, v: 0.0006 + Math.random() * 0.0008 });
+    pulses.forEach(q => { q.t += q.v * dt; }); pulses = pulses.filter(q => q.t < 1);
+    draw();
+    if (busy || energy > 0.02 || pulses.length) raf = requestAnimationFrame(tick);
+    else { raf = 0; energy = 0; pulses = []; draw(); c.classList.remove('active'); }
+  }
+  init();
+  let rt = 0;
+  addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(init, 200); });
+  addEventListener('betlab:net', e => {
+    busy = (e.detail?.inflight || 0) > 0;
+    if (busy) c.classList.add('active');
+    if (!still && !raf) { last = 0; raf = requestAnimationFrame(tick); }
+  });
 })();
 
 // ---------- Finestra di dettaglio ----------
-export function openModal(html) {
+export function openModal(html, cls = '') {
   closeModal();
   const o = document.createElement('div');
   o.className = 'modal-bg';
-  o.innerHTML = `<div class="modal"><button class="ghost small modal-x" aria-label="Chiudi">✕</button>${html}</div>`;
+  o.innerHTML = `<div class="modal ${cls}" role="dialog" aria-modal="true"><button class="ghost small modal-x" aria-label="Chiudi">${icon('x')}</button>${html}</div>`;
   o.addEventListener('click', e => { if (e.target === o || e.target.closest('.modal-x')) closeModal(); });
   document.body.appendChild(o);
   document.addEventListener('keydown', escClose);
@@ -165,24 +225,29 @@ export function gamesTable(games, cols, focus, k) {
   const d = x => x ? new Date(x).toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit' }) : '–';
   return `<div class="table-wrap"><table class="gtab">
     <tr><th>Data</th><th>Avversario</th><th>Min</th>${cols.map(([key, lb]) => `<th class="${key === focus ? 'fcol' : ''}">${esc(lb)}</th>`).join('')}</tr>
-    ${games.map(g => `<tr><td>${d(g.date)}</td><td style="text-align:left">${g.home ? '🏠' : '✈️'} ${esc(g.opp || '–')}</td><td>${Math.round(g.min)}'</td>
+    ${games.map(g => `<tr><td>${d(g.date)}</td><td style="text-align:left">${g.home ? icon('home') : icon('away')}${esc(g.opp || '–')}</td><td>${Math.round(g.min)}'</td>
       ${cols.map(([key]) => `<td class="${key === focus ? 'fcol ' + (g[key] >= k ? 'hitc' : 'missc') : ''}">${esc(g[key])}</td>`).join('')}</tr>`).join('')}
-  </table></div><p class="small muted">Dalla più recente alla più vecchia · 🏠 casa · ✈️ trasferta. Colonna evidenziata: il mercato della scheda (verde = soglia ${k}+ raggiunta).</p>`;
+  </table></div><p class="small muted">Dalla più recente alla più vecchia · ${icon('home', 'sm')} casa · ${icon('away', 'sm')} trasferta. Colonna evidenziata: il mercato della scheda (verde = soglia ${k}+ raggiunta).</p>`;
 }
 
 // ---------- Aggiornamento automatico ----------
-export const APP_VERSION = '11.0';
-async function checkUpdate() {
+export const APP_VERSION = '12.0';
+export const APP_DATE = '2026-12-01';
+// stato reale dell'ultimo controllo (mostrato nel pannello Sistema)
+export const update = { checkedAt: null, latest: null, error: null };
+export async function checkUpdate() {
   try {
     const r = await fetch('/version.txt?t=' + Date.now(), { cache: 'no-store' });
-    if (!r.ok) return;
+    if (!r.ok) { update.error = `risposta ${r.status}`; return update; }
     const v = (await r.text()).trim();
+    update.checkedAt = Date.now(); update.latest = v || null; update.error = null;
     if (v && v !== APP_VERSION && sessionStorage.getItem('fa-upd') !== v) {
       sessionStorage.setItem('fa-upd', v);
       if ('caches' in window) { for (const k of await caches.keys()) await caches.delete(k); }
       location.reload();
     }
-  } catch { /* offline */ }
+  } catch (e) { update.error = 'non raggiungibile'; }
+  return update;
 }
 if (typeof document !== 'undefined') {
   checkUpdate();
@@ -192,20 +257,8 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && location
   addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 }
 
-// ---------- Stelline sui Top ----------
-const rand = (a, b) => (a + Math.random() * (b - a)).toFixed(2);
-function sparkles(n = 16) {
-  let h = '';
-  for (let i = 0; i < n; i++) {
-    const side = i % 4, t = rand(4, 96);
-    const pos = side === 0 ? `top:-7px;left:${t}%` : side === 1 ? `right:-7px;top:${t}%` : side === 2 ? `bottom:-7px;left:${t}%` : `left:-7px;top:${t}%`;
-    h += `<i class="spark" style="${pos};--d:${rand(0, 2.4)}s;--s:${rand(10, 19)}px;--t:${rand(1.6, 2.8)}s"></i>`;
-  }
-  return h;
-}
-export function fxLayer(kind, level) {
-  return level === 'Top' || level === 'Fortissimo' ? `<div class="fx-layer" aria-hidden="true">${sparkles()}</div>` : '';
-}
+// ---------- Top: il bordo luminoso si muove solo quando la scheda è visibile ----------
+export function fxLayer() { return ''; }
 let io = null;
 export function motion(root) {
   if (typeof window === 'undefined') return;

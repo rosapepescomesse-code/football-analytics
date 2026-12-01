@@ -8,7 +8,7 @@ import { teamGameTotals, teamProfile, leagueBase, gameEnvironment, playerRates, 
 import { calibrate, priceInfo, classifyNba, relLabel, NB, levelW, bestDouble } from './value.js';
 import { nbaStat } from './resolve.js';
 
-export const MODEL_VERSION = 'nba-11.0';
+export const MODEL_VERSION = 'nba-12.0';
 export const isFinished = g => g.status?.short === 3 || g.status?.long === 'Finished';
 const n0 = v => (v == null || v === '' ? 0 : parseFloat(v) || 0);
 const nOrNull = v => (v == null || v === '' ? null : Number.isFinite(parseFloat(v)) ? parseFloat(v) : null);
@@ -355,14 +355,18 @@ export function analyzeNba(input) {
 
   // ----- gruppi -----
   const shown = sels.filter(s => !s.hidden);
-  const visible = shown.filter(s => s.level !== NB.NO);
+  const longshots = [...shown, ...teamSels].filter(s => s.longshot && s.level !== NB.NO && s.p >= 0.25).sort((x, y) => (y.p * y.rel) - (x.p * x.rel)).slice(0, 4);
+  const visible = shown.filter(s => s.level !== NB.NO && !s.longshot);
   const byMarket = {};
   for (const s of visible) (byMarket[s.mkey] ||= []).push(s);
   const order = (a, b) => (levelW(b.level) - levelW(a.level)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.score - a.score);
   for (const k of Object.keys(byMarket)) byMarket[k].sort(order);
   const best = [...visible, ...teamSels].filter(s => levelW(s.level) >= 4).sort(order);
   const avoid = sels.filter(s => s.hidden || s.level === NB.NO).sort((a, b) => b.p - a.p).slice(0, 10);
-  const teamVis = teamSels.filter(s => s.level !== NB.NO && s.p >= 0.5).sort(order);
+  const teamVis = teamSels.filter(s => s.level !== NB.NO && !s.longshot && s.p >= 0.5).sort(order);
+  // al massimo 2 Fortissimo per partita e 10 segnali in classifica
+  [...visible, ...teamVis].filter(s => s.level === NB.XX).sort(order).slice(2).forEach(s => { s.level = NB.F; s.why = 'già due Fortissimo in questa partita'; });
+  const top10 = [...visible, ...teamVis.slice(0, 3)].sort(order).slice(0, 10);
   // doppia della partita (correlazioni NBA)
   const cand = [...visible.filter(s => s.kind !== 'valore'), ...teamVis.slice(0, 6)];
   for (const s of cand) { s.matchId = game.id; s.conflictKey = s.type === 'player' ? `p-${s.player.id}-${s.mkey}` : `t-${s.mkt}`; }
@@ -370,7 +374,7 @@ export function analyzeNba(input) {
   const provisional = true;
   return {
     version: MODEL_VERSION, names, ids: { A: hId, B: aId }, env, PA, PB, L, ptsA, ptsB, margin, pBlow, players,
-    selections: sels, linesByPM, visible, best, byMarket, team: teamSels, teamVis, avoid, double, warnings, info, provisional,
+    selections: sels, linesByPM, visible, best, byMarket, team: teamSels, teamVis, avoid, double, warnings, info, provisional, top10, longshots,
     dataInfo: { nA: PA.n, nB: PB.n, boxA: PA.nOpp, boxB: PB.nOpp, sources: ['API-NBA (partite e box score)', injuries ? 'ESPN (injury report, non ufficiale NBA)' : null].filter(Boolean),
       missing: ['touches, potential assists, rebound chances, deflections e on/off: non disponibili gratuitamente, stimati dal box score', 'quote Bet365: da inserire nelle schede'] },
     // compatibilità
@@ -388,8 +392,8 @@ function finalizeNba(sel, userOdds) {
   const majors = sel.cons.filter(c => c.sev === 'major').length, minors = sel.cons.length - majors;
   sel.rel = clamp(sel.relBase - 0.07 * minors - 0.22 * majors, 0, 1);
   sel.relLabel = relLabel(sel.rel);
-  const c = classifyNba({ p: sel.p, ev: sel.ev, evLow: sel.evLow, rel: sel.rel, cons: sel.cons, agree: sel.agree });
-  sel.level = c.level; sel.why = c.why || null; sel.pending = !!c.pending;
+  const c = classifyNba({ p: sel.p, ev: sel.ev, evLow: sel.evLow, rel: sel.rel, cons: sel.cons, agree: sel.agree, fair: sel.fair, win: sel.win });
+  sel.level = c.level; sel.why = c.why || null; sel.pending = !!c.pending; sel.longshot = !!c.longshot;
   sel.score = sel.ev != null ? Math.round(clamp(55 + 320 * sel.ev, 0, 100)) : Math.round(clamp(100 * (0.55 * sel.p + 0.45 * sel.rel) - 6 * minors, 0, 100));
   return sel;
 }

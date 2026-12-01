@@ -114,3 +114,18 @@ Riscrittura completa dei calcoli. Dettagli tecnici, errori trovati e fonti in **
 **Installazione**: carica tutti i file (anche i nuovi nella cartella `api`: `elo.js`, `nbainjuries.js`). Nessuna nuova variabile su Vercel.
 Il file `score.js` non serve più: puoi cancellarlo. Alla prima apertura l'app riscarica le statistiche (formato nuovo): qualche richiesta in più una volta sola.
 Richieste API-Football per la prima analisi di una partita: circa 10-14 (quote, allenatori, 20 partite per squadra), poi restano in memoria.
+
+## Versione 12 — BetLab Intelligence
+**Nuova identità visiva** (il motore statistico di calcolo delle probabilità resta quello della v11):
+- logo, palette antracite / blu notte / blu elettrico / ciano / smeraldo, carattere Archivo incluso nel sito (funziona anche offline), icone proprie al posto delle emoji;
+- schermata iniziale BETLAB INTELLIGENCE con i passi di avvio reali (versione, motore, calibrazione, rete, partite del giorno, registro); tocca per saltarla, appare una volta per apertura;
+- pulsante **Sistema** (icona chip in alto a destra o pallino di stato): versione, servizi verificati davvero con la latenza (API-Football, API-NBA, ClubElo, ESPN), richieste rimaste, rete, funzionamento offline, dati salvati sul telefono, controllo aggiornamenti;
+- pallino di stato: verde = online, giallo = errore recente o poche richieste rimaste, rosso = offline; pulsa solo mentre ci sono richieste in corso. Lo sfondo a rete si accende solo durante i download reali;
+- su ogni scheda la **banda di probabilità**: punto = stima, fascia = intervallo all'80%, linea arancio = probabilità implicita nella quota Bet365 inserita (verde se la stima la supera).
+
+**Studio più diretto**
+- massimo **10 segnali per partita** in un'unica classifica (anche nello scanner, 10 per partita);
+- la classe nasce dai **dati e dal metodo**, la quota Bet365 è facoltativa (la conferma o la ridimensiona). Metodo giocatori, falli fatti: media ≥ linea + 0,2 (1+ → 1,2) · avversario diretto che subisce ≥ 1,5 falli/90 · fallo in almeno 2 precedenti su 3 (senza precedenti: linea raggiunta 7 volte nelle ultime 10). Falli subiti: media ≥ 1,5 · avversario che commette ≥ 1,2. Tiri, tiri in porta, fuorigioco: media ≥ linea + 0,2 · avversario che concede più della media al ruolo · precedenti. Mercati di squadra: linea rispettata ≥ 70% dalla squadra, ≥ 70% nelle partite dell'avversario, precedenti 2 su 3. Top = 3 criteri su 3 (massimo 2 Top per partita); Forte = 3 su 3, oppure 2 su 3 con probabilità alta;
+- **Ammonito** in una sezione a parte, senza classe;
+- **quote alte** (quota giusta oltre 2,50) in fondo allo studio, mai Forte o Top;
+- tolta la **doppia del giorno**; resta la doppia della partita.

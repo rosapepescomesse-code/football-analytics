@@ -1,5 +1,6 @@
 import { analyzeMatch, parseOdds, compactFixture, gridFromLineups, FINISHED, TEAM_METRICS, sigKey, PLAYER_MARKETS, slimFixture, PRIO_LABEL, MODEL_VERSION, rhoFb } from './analysis.js';
-import { limit, resetExpanded, getSettings, saveSettings, terminal, countUp, num, bars, openModal, closeModal, gamesTable, fxLayer, motion, applyLevel, pill, pillClass, factorList, oddsBox, levelSeg, bindMore } from './ui.js';
+import { limit, resetExpanded, getSettings, saveSettings, terminal, countUp, num, bars, openModal, closeModal, gamesTable, fxLayer, motion, applyLevel, pill, pillClass, factorList, oddsBox, levelSeg, bindMore, icon, probGauge, methodChips, longPill } from './ui.js';
+import { initShell, readyEvent } from './shell.js';
 import { store, callApi, register, inSlip, toggle, initSlip, labelOf, userOdds, setUserOdds } from './slip.js';
 import { bestDouble, levelW } from './value.js';
 import { logPreds } from './predlog.js';
@@ -38,7 +39,8 @@ async function loadDay() {
       store.set(key, dayFixtures, 30 * 60e3);
     }
     renderDay();
-  } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+    readyEvent({ count: dayFixtures.length });
+  } catch (e) { box.innerHTML = `<div class="err">${icon('alert')}<span>${esc(e.message)}</span></div>`; readyEvent({ error: true }); }
 }
 function leagueGroups(list) {
   const F = favs(), groups = new Map();
@@ -54,14 +56,15 @@ function renderDay() {
   const list = dayFixtures.filter(f => (!onlyFav || F.has(f.league.id)) && (!q ||
     [f.teams.home.name, f.teams.away.name, f.league.name, f.league.country].some(s => (s || '').toLowerCase().includes(q))));
   const box = $('#fixtures');
-  if (!list.length) { box.innerHTML = `<p class="muted">${onlyFav && !F.size ? 'Non hai ancora campionati preferiti: tocca la ☆ accanto a un campionato.' : dayFixtures.length ? 'Nessuna partita trovata.' : 'Nessuna partita in questa data.'}</p>`; return; }
+  const lh = $('#list-head');
+  if (lh) lh.innerHTML = `<b>${esc(rome($('#date').value + 'T12:00:00', { weekday: 'long', day: 'numeric', month: 'long' }))}</b><span>${list.length === dayFixtures.length ? `${dayFixtures.length} partite` : `${list.length} di ${dayFixtures.length} partite`}</span>`;
+  if (!list.length) { box.innerHTML = `<p class="muted">${onlyFav && !F.size ? 'Non hai ancora campionati preferiti: tocca la stella accanto a un campionato.' : dayFixtures.length ? 'Nessuna partita trovata.' : 'Nessuna partita in questa data.'}</p>`; return; }
   box.innerHTML = leagueGroups(list.slice(0, 400)).map(g => `
-    <div class="league-h"><button class="star ${g.fav ? 'on' : ''}" data-fav="${g.league.id}" title="Preferito">${g.fav ? '★' : '☆'}</button>${esc(g.league.country)} · ${esc(g.league.name)}</div>
+    <div class="league-h"><button class="star ${g.fav ? 'on' : ''}" data-fav="${g.league.id}" title="Preferito" aria-label="Campionato preferito">${icon(g.fav ? 'star-fill' : 'star')}</button>${esc(g.league.country)} · ${esc(g.league.name)}</div>
     ${g.list.map(f => `
       <div class="fx" data-id="${f.fixture.id}">
         <span class="time">${rome(f.fixture.date, { hour: '2-digit', minute: '2-digit' })}</span>
-        <span class="teams"><img src="${safeUrl(f.teams.home.logo)}" alt="">${esc(f.teams.home.name)} <span class="muted">–</span>
-        <img src="${safeUrl(f.teams.away.logo)}" alt="">${esc(f.teams.away.name)}</span>
+        <span class="teams"><span class="tm"><img src="${safeUrl(f.teams.home.logo)}" alt="">${esc(f.teams.home.name)}</span><span class="muted">–</span><span class="tm"><img src="${safeUrl(f.teams.away.logo)}" alt="">${esc(f.teams.away.name)}</span></span>
       </div>`).join('')}`).join('');
   box.querySelectorAll('[data-fav]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); toggleFav(Number(b.dataset.fav)); }));
   box.querySelectorAll('.fx').forEach(el => el.addEventListener('click', () => {
@@ -208,12 +211,12 @@ async function refereeInfo(fx, data) {
   return { status: 'ok', name: refName(name), n: totals.length, avg: Math.round(avg * 10) / 10, base: Math.round((base || avg) * 10) / 10, grade: q >= 1.08 ? 'alto' : q <= 0.92 ? 'basso' : 'medio', pct: Math.round((q - 1) * 100), ...cards };
 }
 function refereeCard(ref) {
-  if (!ref || ref.status === 'none') return '<div class="refbox muted">🟨 Arbitro non ancora designato o non disponibile.</div>';
-  if (ref.status === 'error') return '<div class="refbox muted">🟨 Dati arbitro non disponibili.</div>';
-  if (ref.status === 'few') return `<div class="refbox">🟨 Arbitro <b>${esc(ref.name)}</b> · troppe poche partite in questa competizione (${ref.n}) per giudicarlo.</div>`;
+  if (!ref || ref.status === 'none') return `<div class="refbox muted">${icon('ycard')}<span>Arbitro non ancora designato o non disponibile.</span></div>`;
+  if (ref.status === 'error') return `<div class="refbox muted">${icon('ycard')}<span>Dati arbitro non disponibili.</span></div>`;
+  if (ref.status === 'few') return `<div class="refbox">${icon('ycard')}<span>Arbitro <b>${esc(ref.name)}</b> · troppe poche partite in questa competizione (${ref.n}) per giudicarlo.</span></div>`;
   const txt = ref.grade === 'alto' ? `fischia più della media di queste squadre (+${ref.pct}%)` : ref.grade === 'basso' ? `fischia meno della media di queste squadre (${ref.pct}%)` : 'nella media sui falli';
   const cards = ref.cardsAvg != null ? ` · <b>${fmt(ref.cardsAvg)}</b> gialli (squadre: ${fmt(ref.cardsBase)}${ref.cardsGrade !== 'medio' ? `, ${ref.cardsGrade === 'alto' ? 'severo' : 'permissivo'}` : ''})` : '';
-  return `<div class="refbox ${ref.grade}">🟨 Arbitro <b>${esc(ref.name)}</b> · <b>${fmt(ref.avg)}</b> falli a partita nelle ultime ${ref.n} (squadre: ${fmt(ref.base)}) → ${txt}${cards}.</div>`;
+  return `<div class="refbox ${ref.grade}">${icon('ycard')}<span>Arbitro <b>${esc(ref.name)}</b> · <b>${fmt(ref.avg)}</b> falli a partita nelle ultime ${ref.n} (squadre: ${fmt(ref.base)}) → ${txt}${cards}.</span></div>`;
 }
 
 // ---------- Studio ----------
@@ -252,7 +255,7 @@ async function study(fx) {
     renderAnalysis();
     history.pushState({ a: 1 }, '');
   } catch (e) {
-    view.innerHTML = `<div class="err">${esc(e.message)}</div><button class="ghost" id="back">← Torna alle partite</button>`;
+    view.innerHTML = `<div class="err">${icon('alert')}<span>${esc(e.message)}</span></div><button class="ghost" id="back">${icon('back')}Torna alle partite</button>`;
     $('#back').onclick = goHome;
   }
 }
@@ -322,14 +325,14 @@ function lineupStatus() {
   const done = [...(lu.teams || [current.fx.teams.home.id, current.fx.teams.away.id])].map(teamNameOf);
   const miss = [current.fx.teams.home, current.fx.teams.away].filter(t => lu.teams && !lu.teams.has(t.id)).map(t => t.name);
   const src = lu.source === 'manuale' ? ' (incollate da te)' : lu.source === 'misto' ? ' (API + incollate da te)' : '';
-  return `<div class="okbox">✓ Formazione ufficiale applicata: <b>${esc(done.join(' e '))}</b>${src}.${miss.length ? ` ${esc(miss.join(', '))}: ancora stimata.` : ' Previsioni ricalcolate sui titolari confermati.'}</div>`;
+  return `<div class="okbox">${icon('check')}<span>Formazione ufficiale applicata: <b>${esc(done.join(' e '))}</b>${src}.${miss.length ? ` ${esc(miss.join(', '))}: ancora stimata.` : ' Previsioni ricalcolate sui titolari confermati.'}</span></div>`;
 }
 async function applyLineups() {
   const btn = $('#lineup-btn');
-  btn.disabled = true; btn.textContent = '⏳ Cerco le formazioni…';
+  btn.disabled = true; btn.textContent = 'Cerco le formazioni…';
   try {
     const lu = await fetchLineup(current.fx.fixture.id);
-    if (!lu) current.lineupMsg = 'API-Football non ha ancora pubblicato le formazioni (a volte arrivano 10-20 minuti dopo Sky). Puoi incollarle da Sky Sport con "✍️ Incolla formazioni".';
+    if (!lu) current.lineupMsg = 'API-Football non ha ancora pubblicato le formazioni (a volte arrivano 10-20 minuti dopo Sky). Puoi incollarle da Sky Sport con "Incolla formazioni".';
     else setLineup(lu);
   } catch (e) { current.lineupMsg = 'Errore: ' + e.message; }
   renderAnalysis();
@@ -351,7 +354,7 @@ function watchLineups() {
         const before = current.lineup?.teams?.size || 0;
         if (lu && current.fx.fixture.id === id) {
           setLineup(lu);
-          if ((current.lineup.teams?.size || 2) > before) { renderAnalysis(); toast('✓ Formazioni ufficiali trovate e applicate'); try { navigator.vibrate?.(150); } catch { /* niente */ } }
+          if ((current.lineup.teams?.size || 2) > before) { renderAnalysis(); toast('Formazioni ufficiali trovate e applicate'); try { navigator.vibrate?.(150); } catch { /* niente */ } }
         }
       } catch { /* riprovo */ }
     }
@@ -392,10 +395,10 @@ function parseLineupText(text) {
 function openPasteLineups() {
   const { home, away } = current.fx.teams;
   const q = encodeURIComponent(`formazioni ufficiali ${home.name} ${away.name}`);
-  openModal(`<h3 class="section-title">✍️ Incolla le formazioni</h3>
+  openModal(`<h3 class="section-title">${icon('pen')}Incolla le formazioni</h3>
     <p class="small">API-Football a volte pubblica le ufficiali in ritardo. Apri Sky Sport, copia l'undici delle due squadre (anche una sola) e incollalo qui: riconosco i giocatori da solo.</p>
-    <div class="linkrow"><a class="btnlink" href="https://www.google.com/search?q=${q}+site%3Asport.sky.it&tbs=qdr:d" target="_blank" rel="noopener">📺 Cerca su Sky Sport</a>
-      <a class="btnlink ghost" href="https://www.google.com/search?q=${q}&tbs=qdr:d" target="_blank" rel="noopener">🔎 Cerca su altri siti</a></div>
+    <div class="linkrow"><a class="btnlink" href="https://www.google.com/search?q=${q}+site%3Asport.sky.it&tbs=qdr:d" target="_blank" rel="noopener">${icon('external')}Cerca su Sky Sport</a>
+      <a class="btnlink ghost" href="https://www.google.com/search?q=${q}&tbs=qdr:d" target="_blank" rel="noopener">${icon('search')}Cerca su altri siti</a></div>
     <textarea id="lu-text" rows="7" placeholder="${esc(home.name)} (3-5-2): Sommer; Bisseck, Acerbi, Bastoni; …&#10;${esc(away.name)} (4-3-3): …"></textarea>
     <div id="lu-preview" class="small muted">Incolla il testo per vedere chi riconosco.</div>
     <div class="drawer-actions"><button id="lu-apply" disabled>Applica formazioni</button></div>
@@ -404,14 +407,14 @@ function openPasteLineups() {
   let parsed = [];
   ta.addEventListener('input', () => {
     parsed = parseLineupText(ta.value);
-    pv.innerHTML = ta.value.trim() ? parsed.map(r => `<div class="${r.ok ? 'win' : 'loss'}">${r.ok ? '✅' : '❌'} <b>${esc(r.team.name)}</b> ${r.xi.length}/11 — ${esc(r.xi.map(p => p.name).join(', ') || 'nessuno')}</div>`).join('') : 'Incolla il testo per vedere chi riconosco.';
+    pv.innerHTML = ta.value.trim() ? parsed.map(r => `<div class="${r.ok ? 'win' : 'loss'}">${icon(r.ok ? 'ok' : 'ko')}<span><b>${esc(r.team.name)}</b> ${r.xi.length}/11 — ${esc(r.xi.map(p => p.name).join(', ') || 'nessuno')}</span></div>`).join('') : 'Incolla il testo per vedere chi riconosco.';
     ap.disabled = !parsed.some(r => r.ok);
   });
   ap.onclick = () => {
     const good = parsed.filter(r => r.ok);
     if (!good.length) return;
     setLineup({ ids: new Set(good.flatMap(r => r.xi.map(p => p.id))), grid: new Map(), teams: new Set(good.map(r => r.team.id)), source: 'manuale' });
-    closeModal(); renderAnalysis(); toast('✓ Formazioni applicate');
+    closeModal(); renderAnalysis(); toast('Formazioni applicate');
   };
 }
 
@@ -420,17 +423,17 @@ const roleName = p => ({ D: 'Difensore', M: 'Centrocampista', F: 'Attaccante', G
 const ctxOf = fx => ({ sport: 'calcio', matchId: fx.fixture.id, match: `${fx.teams.home.name} – ${fx.teams.away.name}`, date: fx.fixture.date, homeId: fx.teams.home.id, awayId: fx.teams.away.id });
 const keyOf = (fx, s) => `${fx.fixture.id}|${s.key || sigKey(s)}`;
 const SIG_MAP = new Map();
-function addBtn(key) { const on = inSlip(key); return `<button class="small ${on ? 'ghost' : ''}" data-add="${esc(key)}">${on ? '✓ Aggiunta' : '+ Selezione'}</button>`; }
+function addBtn(key) { const on = inSlip(key); return `<button class="small ${on ? 'ghost' : ''}" data-add="${esc(key)}">${on ? icon('check') + 'Aggiunta' : icon('plus') + 'Selezione'}</button>`; }
 const titleOf = s => s.type === 'player' ? s.player.name : s.label;
 const subOf = s => s.type === 'player' ? `${s.team} · ${roleName(s.player.pos)}` : s.type === 'goals' ? 'Gol' : 'Mercato di squadra';
 const lineOf = s => s.type === 'player' ? `${s.market} ${s.line}` : s.type === 'goals' ? s.line : s.line;
 
-function selCard(s, i = 0, fx = current.fx, tag = '') {
+function selCard(s, i = 0, fx = current.fx, tag = '', opts = {}) {
   const key = keyOf(fx, s);
   register(key, s, ctxOf(fx));
   SIG_MAP.set(key, s);
   const head = tag ? `<div class="mtag">${esc(tag)}</div>` : '';
-  const kindTag = s.kind === 'valore' ? '<div class="kind-tag">💰 Linea a quota più alta</div>' : '';
+  const kindTag = s.kind === 'valore' ? `<div class="kind-tag">${icon('trend')}Linea a quota più alta</div>` : '';
   const photo = s.type === 'player' ? `<img class="ph" src="${safeUrl(s.player.photo)}" alt="" loading="lazy">` : '';
   const ladder = (s.ladder || []).length > 1 ? `<div class="ladder">${s.ladder.filter(l => l.p >= 0.2 && l.p <= 0.97).slice(0, 8).map(l => `<span class="rung lv-${pillClass(l.level)} ${l.k === s.k ? 'on' : ''}"><b>${esc(l.line)}</b> ${pct(l.p)} · ${f2(l.fair)}</span>`).join('')}</div>` : '';
   const boxes = s.type === 'player' && s.win ? `<div class="boxes">
@@ -443,65 +446,40 @@ function selCard(s, i = 0, fx = current.fx, tag = '') {
       <div class="box"><div class="v">${s.muMkt != null ? fmt(s.muMkt) : '–'}</div><div class="l">Bookmaker</div></div>
       <div class="box"><div class="v">${s.fo ? `${s.fo.h}/${s.fo.n}` : '–'}</div><div class="l">${s.scope === 'T' ? 'Casa (oggi)' : 'Squadra (oggi)'}</div></div>
       <div class="box"><div class="v">${s.raw ? `${s.raw.h}/${s.raw.n}` : '–'}</div><div class="l">Grezzi ult. 10</div></div></div>` : '';
-  const prim = s.primText ? `<div class="matchup ${s.prim >= 1.15 ? 'good' : s.prim <= 0.88 ? 'bad' : ''}">⚔ ${esc(s.primText)}</div>` : '';
+  const prim = s.primText ? `<div class="matchup ${s.prim >= 1.15 ? 'good' : s.prim <= 0.88 ? 'bad' : ''}">${icon('duel')}<span>${esc(s.primText)}</span></div>` : '';
   return `
     <div class="sig lvl-${pillClass(s.level)}" style="--i:${i}">${fxLayer(null, s.level)}${head}${kindTag}
       <div class="sig-head ${s.type === 'player' ? 'clickable' : ''}" ${s.type === 'player' ? `data-detail="${esc(key)}"` : ''}>${photo}
-        <div class="who"><b>${esc(titleOf(s))}${s.type === 'player' ? ' <span class="info">ⓘ</span>' : ''}</b><span class="muted small">${esc(subOf(s))}</span></div>${pill(s.level, s.pending)}</div>
+        <div class="who"><b>${esc(titleOf(s))}${s.type === 'player' ? ` <span class="info" title="Tocca per le ultime partite">${icon('info')}</span>` : ''}</b><span class="muted small">${esc(subOf(s))}</span></div>${opts.noClass ? '<span class="pill card">Ammonito</span>' : s.longshot ? longPill() : pill(s.level, s.pending)}</div>
       <div class="line">${esc(lineOf(s))} <span class="fair" title="Quota giusta = 1 / probabilità">${f2(s.fair)}</span></div>
       <div class="probrow"><span><b>${pct(s.p)}</b> probabilità</span><span class="muted">intervallo ${pct(s.pLow)}–${pct(s.pHigh)}</span><span class="rel rel-${s.relLabel}">affidabilità ${s.relLabel}</span></div>
-      ${oddsBox(s, key)}
+      ${probGauge(s)}
+      ${methodChips(s)}
+      ${oddsBox(s, key, opts)}
       ${prim}
       ${factorList(s)}
       ${bars(s.series, s.thr, s.dir)}
       <details class="calc"><summary>Dettagli del calcolo</summary>
         ${boxes}${ladder}<div class="small">${esc(s.text || '')}</div>
-        ${s.why ? `<div class="small muted">Classe: ${esc(s.why)}</div>` : ''}
+        ${s.why && !opts.noClass ? `<div class="small muted">Classe: ${esc(s.why)}</div>` : ''}
       </details>
       <div class="sig-foot"><span class="small muted">${s.tit ? `Titolarità: <b>${esc(s.tit.label)}</b>` : s.oddsSrc ? `Quota: ${esc(s.oddsSrc)}` : ''}</span>${addBtn(key)}</div>
     </div>`;
 }
 
-// ---------- Doppie: della partita (in alto) e del giorno (dallo scanner) ----------
-const daySelKey = d => 'fa-daysel-' + d;
-function saveDaySels(date, list) {
-  const old = store.get(daySelKey(date)) || [];
-  const m = new Map(old.map(x => [x.gkey, x]));
-  for (const x of list) m.set(x.gkey, x);
-  store.set(daySelKey(date), [...m.values()].slice(-160), 3 * 86400e3);
-}
-function compactSel(s, fx) {
-  return {
-    gkey: keyOf(fx, s), key: s.key, matchId: fx.fixture.id, match: `${fx.teams.home.name} – ${fx.teams.away.name}`, date: fx.fixture.date,
-    homeId: fx.teams.home.id, awayId: fx.teams.away.id, type: s.type, group: s.group, family: s.family, label: s.label, line: s.line, market: s.market,
-    player: s.player ? { id: s.player.id, name: s.player.name } : null, team: s.team, metric: s.metric, scope: s.scope, dir: s.dir, mkey: s.mkey, k: s.k, mkt: s.mkt, side: s.side,
-    p: s.p, pQ: s.pQ, pLow: s.pLow, pHigh: s.pHigh, fair: s.fair, apiOdds: s.oddsSrc && s.oddsSrc !== 'utente' ? s.odds : null, level: s.level, rel: s.rel, spec: s.spec, conflictKey: s.conflictKey,
-  };
-}
-function dayDouble(date) {
-  const uo = userOdds();
-  const list = (store.get(daySelKey(date)) || []).filter(x => Date.parse(x.date) > Date.now() - 2 * 3600e3).map(x => {
-    const o = uo[x.gkey]?.o || x.apiOdds || null;
-    return { ...x, key: x.gkey, odds: o, ev: o ? x.p * o - 1 : null, level: o && x.p * o - 1 < 0 ? 'Da evitare' : x.level };
-  });
-  if (list.length < 2) return { d: null, n: list.length };
-  return { d: bestDouble(list, () => 0, { sameMatch: false }), n: list.length };
-}
+// ---------- Doppia della partita (in alto) ----------
 function doubleCard(d, title, sub, fx) {
   if (!d) return '';
-  const leg = s => `<div class="leg"><span>${esc(s.type === 'player' ? `${s.player.name} — ${s.market} ${s.line}` : `${s.label} — ${s.line}`)}</span>
+  const leg = (s, n) => `<div class="leg" data-n="${n}"><span>${esc(s.type === 'player' ? `${s.player.name} — ${s.market} ${s.line}` : `${s.label} — ${s.line}`)}</span>
     <span class="muted small">${s.match ? esc(s.match) + ' · ' : ''}${pct(s.p)} · giusta ${f2(s.fair)}${s.odds ? ` · Bet365 ${f2(s.odds)}` : ''}</span></div>`;
-  return `<div class="sig combo dbl"><div class="dbl-h"><b>${title}</b><span class="cfair">${d.odds ? `quota ${f2(d.odds)} · EV ${d.ev >= 0 ? '+' : ''}${Math.round(d.ev * 100)}%` : `quota giusta ${f2(d.fair)}`} · ${pct(d.pj)}</span></div>
-    <div class="small muted">${sub}</div>${leg(d.a)}${leg(d.b)}
-    ${d.notes.map(n => `<div class="small note">⚠ ${esc(n)}</div>`).join('')}</div>`;
+  return `<div class="sig combo dbl"><div class="dbl-h"><b>${icon('link')}${title}</b><span class="cfair">${d.odds ? `quota ${f2(d.odds)} · EV ${d.ev >= 0 ? '+' : ''}${Math.round(d.ev * 100)}%` : `quota giusta ${f2(d.fair)}`} · ${pct(d.pj)}</span></div>
+    <div class="small muted">${sub}</div>${leg(d.a, 1)}${leg(d.b, 2)}
+    ${d.notes.map(n => `<div class="small note">${icon('alert')}<span>${esc(n)}</span></div>`).join('')}</div>`;
 }
 function doublesBlock(res, fx) {
   const md = res.double;
-  const date = romeDay(fx.fixture.date);
-  const dd = dayDouble(date);
-  return `<h3 class="section-title">🔗 Doppie</h3><div class="grid g2">
-    ${md ? doubleCard(md, 'Doppia della partita', 'Le due migliori selezioni combinabili di questo match (correlazione già considerata).', fx) : '<div class="sig combo dbl"><b>Doppia della partita</b><p class="muted small">Non ci sono due selezioni abbastanza solide e combinabili: meglio non forzare.</p></div>'}
-    ${dd.d ? doubleCard(dd.d, 'Doppia del giorno', `Dallo scanner della giornata (${dd.n} selezioni di partite diverse).`) : `<div class="sig combo dbl"><b>Doppia del giorno</b><p class="muted small">${dd.n ? 'Non ci sono due selezioni valide di partite diverse.' : 'Avvia lo scanner della giornata: la doppia del giorno nasce dalle selezioni dello scanner.'}</p><button class="small" id="go-scan">⚡ Apri lo scanner</button></div>`}
+  return `<h3 class="section-title">${icon('link')}Doppia della partita</h3><div class="grid g2">
+    ${md ? doubleCard(md, 'Doppia della partita', 'Le due migliori selezioni combinabili di questo match (correlazione già considerata).', fx) : `<div class="sig combo dbl"><div class="dbl-h"><b>${icon('link')}Doppia della partita</b></div><p class="muted small">Non ci sono due selezioni abbastanza solide e combinabili: meglio non forzare.</p></div>`}
   </div>`;
 }
 
@@ -521,25 +499,27 @@ const section = (title, items, empty, note = '', max = 6) => {
 function controls() {
   const s = getSettings();
   return `<div class="controls">
-    <label class="ctl"><span>QUOTA GIUSTA MIN.</span><input type="number" id="min-odds" data-key="minFair" step="0.05" min="1.01" max="3" value="${s.minFair.toFixed(2)}"></label>
-    <div class="ctl"><span>CLASSE</span>${levelSeg(s.level, 'calcio')}</div>
-    <label class="ctl"><span>MERCATO</span><select id="mkt-filter"><option value="all">Tutti</option>${[...Object.values(PRIO_LABEL), 'Cartellini'].filter((v, i, a) => a.indexOf(v) === i).map(m => `<option ${s.market === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
-    <div class="ctl"><span>ORDINA</span><div class="seg"><button data-sort="ev" class="${s.sort !== 'p' ? 'on' : ''}">Valore</button><button data-sort="p" class="${s.sort === 'p' ? 'on' : ''}">Probabilità</button></div></div>
+    <label class="ctl"><span>Quota giusta minima</span><input type="number" id="min-odds" data-key="minFair" step="0.05" min="1.01" max="3" value="${s.minFair.toFixed(2)}"></label>
+    <div class="ctl"><span>Classe</span>${levelSeg(s.level, 'calcio')}</div>
+    <label class="ctl"><span>Mercato</span><select id="mkt-filter"><option value="all">Tutti</option>${[...Object.values(PRIO_LABEL), 'Cartellini'].filter((v, i, a) => a.indexOf(v) === i).map(m => `<option ${s.market === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+    <div class="ctl"><span>Ordina per</span><div class="seg"><button data-sort="ev" class="${s.sort !== 'p' ? 'on' : ''}">Valore</button><button data-sort="p" class="${s.sort === 'p' ? 'on' : ''}">Probabilità</button></div></div>
   </div>`;
 }
 
 function studioTab(res) {
   const out = [];
-  out.push(res.best.length
-    ? section('💎 Migliori selezioni (Top e Forte)', res.best, '', '<p class="small muted">Valore atteso positivo alla quota Bet365, dati solidi, nessuna contraddizione importante.</p>', 8)
-    : `<h3 class="section-title">💎 Migliori selezioni</h3><div class="warn">Nessuna giocata con valore dimostrabile in questa partita${res.visible.some(s => s.pending) ? ': per molte selezioni manca la quota Bet365. Inseriscila nella scheda (campo "Quota Bet365") e la classe si aggiorna da sola.' : '.'}</div>
-       ${section('🔎 Candidate da verificare con la quota', res.visible.filter(s => s.pending && s.rel >= 0.6 && s.p >= 0.55), 'Nessuna candidata solida.', '<p class="small muted">Probabilità e affidabilità buone: diventano Forte o Top solo se Bet365 paga almeno la quota indicata.</p>', 6)}`);
-  for (const p of [1, 2, 3, 4, 5, 6, 7, 8]) out.push(section(`${p} · ${PRIO_LABEL[p]}`, (res.byPrio[p] || []).filter(s => !(s.type === 'goals' && s.p < 0.5 && s.ev == null)), 'Nessuna selezione solida per questo mercato.', '', 4));
-  out.push(section('💰 Linee a quota più alta', res.value, 'Nessuna linea ambiziosa sostenuta dai dati.', '<p class="small muted">Meno probabili ma pagate di più: hanno senso solo con valore atteso positivo.</p>', 4));
-  if (res.uncertain.length) out.push(section('⚠ Titolarità incerta', res.uncertain, '', '<p class="small muted">Usale solo se confermati titolari (premi "Aggiorna con le ufficiali").</p>', 4));
-  if (res.avoid.length) out.push(`<h3 class="section-title">🚫 Sembrano sicure, ma da evitare</h3><p class="small muted">Frequenze alte nelle ultime partite, ma il motore ha trovato contraddizioni o valore negativo. È il controllo che mancava nel caso "Bayern Under corner".</p>
-    <div class="grid">${res.avoid.slice(0, 6).map((s, i) => selCard(s, i)).join('')}</div>`);
-  out.push(`<h3 class="section-title">⚔ Duelli sui falli</h3>${res.duels.length ? `<div class="grid">${res.duels.map((d, i) => `
+  const top = filtered(res.top10);
+  out.push(`<h3 class="section-title">${icon('podium')}Le migliori ${Math.min(10, res.top10.length) || ''} selezioni</h3>
+    <p class="small muted">Massimo 10 segnali per partita, in ordine di classifica. La classe nasce dai dati e dal metodo (es. falli: media ≥ 1,2, avversario diretto che subisce ≥ 1,5, fallo in 2 precedenti su 3); la quota Bet365, se la inserisci, la conferma o la ridimensiona.</p>
+    ${top.length ? `<div class="grid">${top.map((x, i) => selCard(x, i)).join('')}</div>` : '<div class="warn">' + icon('info') + '<span>Nessuna selezione solida con i filtri attuali.</span></div>'}`);
+  const cardsTop = (res.cards || []).filter(c => c.level !== 'Da evitare' && c.p >= 0.25).slice(0, 3);
+  if (cardsTop.length) out.push(`<h3 class="section-title">${icon('ycard')}Ammonito</h3><p class="small muted">Valutato a parte, senza classe: probabilità, duello, arbitro e precedenti.</p>
+    <div class="grid">${cardsTop.map((c, i) => selCard(c, i, current.fx, '', { noClass: true })).join('')}</div>`);
+  if (res.avoid.length) out.push(`<h3 class="section-title">${icon('ban')}Sembrano sicure, ma da evitare</h3><p class="small muted">Frequenze alte nelle ultime partite, ma il motore ha trovato contraddizioni o valore negativo.</p>
+    <div class="grid">${res.avoid.slice(0, 3).map((s, i) => selCard(s, i)).join('')}</div>`);
+  if (res.longshots?.length) out.push(`<h3 class="section-title">${icon('trend')}Quote alte (oltre 2,50)</h3><p class="small muted">Meno probabili e pagate di più: non vengono classificate Forte o Top. Da usare solo con la quota Bet365 sopra quella indicata.</p>
+    <div class="grid">${res.longshots.map((s, i) => selCard(s, i)).join('')}</div>`);
+  out.push(`<h3 class="section-title">${icon('duel')}Duelli sui falli</h3>${res.duels.length ? `<div class="grid">${res.duels.map((d, i) => `
       <div class="sig" style="--i:${i}"><div class="duel">
         <div><b>${esc(d.a.name)}</b><div class="small muted">${esc(d.aTeam)} · subisce ${fmt(d.a.fd)} falli/90${d.a.drib ? ` · ${fmt(d.a.drib)} dribbling/90` : ''}</div></div>
         <span class="vs">VS</span>
@@ -577,7 +557,7 @@ function cardsTab(res) {
         <td>${fmt(c.card.fc90)}<div class="small muted">${fmt(c.card.fcPg)}/partita</div></td><td>${fmt(c.card.y90)}</td><td>${Math.round(c.card.bookedPct * 100)}%<div class="small muted">ult.5: ${c.card.c5} · ult.10: ${c.card.c10}</div></td>
         <td style="text-align:left">${c.card.opp.length ? c.card.opp.map(o => `${esc(o.name)} <span class="muted small">(${fmt(o.fd90)} falli subiti/90)</span>`).join('<br>') : '<span class="muted small">non identificato</span>'}</td>
         <td>${c.card.score}</td><td>${esc(c.relLabel)}</td></tr>`).join('')}</table></div>
-      ${section('Schede ammoniti', list.slice(0, 12), '', '', 6)}` : '<p class="muted">Dati insufficienti sui giocatori.</p>'}`;
+      <h3 class="section-title">${icon('ycard')}Schede ammonito</h3><div class="grid">${list.slice(0, 6).map((c, i) => selCard(c, i, current.fx, '', { noClass: true })).join('')}</div>` : '<p class="muted">Dati insufficienti sui giocatori.</p>'}`;
 }
 
 function streakTab(res) {
@@ -638,26 +618,26 @@ function renderAnalysis(recalc) {
   const { fx, res, sameComp } = current;
   const view = $('#analysis');
   const when = rome(fx.fixture.date, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
-  const tabs = [['studio', '📋 Studio'], ['goals', '⚽ GOAL / NO GOAL'], ['cards', '🟨 Ammoniti'], ['streaks', '⏱ Ritardi'], ['data', '📊 Dati']];
+  const tabs = [['studio', icon('clip') + 'Studio'], ['goals', icon('ball') + 'GOAL / NO GOAL'], ['cards', icon('ycard') + 'Ammoniti'], ['streaks', icon('timer') + 'Ritardi'], ['data', icon('chart') + 'Dati']];
   view.innerHTML = `
-    <div class="topactions"><button class="ghost" id="back">← Partite</button>
-      <span class="lu-actions"><button id="lineup-btn" class="${lineupFull(current.lineup) ? 'ghost' : ''}">${lineupFull(current.lineup) ? '✓ Ufficiali applicate · aggiorna' : '📋 Aggiorna con le ufficiali'}</button>
-      <button id="lineup-paste" class="ghost">✍️ Incolla formazioni</button></span></div>
-    <div class="card" style="margin-top:12px">
+    <div class="topactions"><button class="ghost" id="back">${icon('back')}Partite</button>
+      <span class="lu-actions"><button id="lineup-btn" class="${lineupFull(current.lineup) ? 'ghost' : ''}">${lineupFull(current.lineup) ? icon('check') + 'Ufficiali applicate · aggiorna' : icon('clip') + 'Aggiorna con le ufficiali'}</button>
+      <button id="lineup-paste" class="ghost">${icon('pen')}Incolla formazioni</button></span></div>
+    <div class="card matchcard" style="margin-top:14px">
       <div class="match-head">
         <div><img src="${safeUrl(fx.teams.home.logo)}" alt=""><div>${esc(fx.teams.home.name)}</div></div>
-        <div><h2>VS</h2><div class="muted small">${esc(fx.league.name)} · ${esc(when)}</div>
+        <div><h2>${esc(rome(fx.fixture.date, { hour: '2-digit', minute: '2-digit' }))}</h2><div class="kick">${esc(fx.league.name)}</div><div class="muted small">${esc(when)}</div>
           <div class="muted small">Campione: ultime ${res.dataInfo.nA} + ${res.dataInfo.nB} partite ${sameComp ? '(stessa competizione)' : '(tutte le competizioni)'}${current.data.h2h?.length ? ` · ${current.data.h2h.length} precedenti` : ''}</div></div>
         <div><img src="${safeUrl(fx.teams.away.logo)}" alt=""><div>${esc(fx.teams.away.name)}</div></div>
       </div>
     </div>
     ${doublesBlock(res, fx)}
-    ${current.lineupMsg ? `<div class="warn">${esc(current.lineupMsg)}</div>` : ''}
+    ${current.lineupMsg ? `<div class="warn">${icon('alert')}<span>${esc(current.lineupMsg)}</span></div>` : ''}
     ${lineupStatus()}
-    ${current.watching ? '<div class="refbox small">🔄 Controllo automatico attivo: cerco le ufficiali ogni 3 minuti finché la pagina resta aperta.</div>' : ''}
-    ${res.info.map(w => `<div class="infobox">ℹ️ ${esc(w)}</div>`).join('')}
-    ${res.warnings.map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join('')}
-    ${lineupFull(current.lineup) ? '' : '<div class="warn">Formazioni non ancora ufficiali: titolarità stimata (percentuale indicata in ogni scheda). Circa 1 ora prima premi "Aggiorna con le ufficiali".</div>'}
+    ${current.watching ? `<div class="refbox small">${icon('refresh')}<span>Controllo automatico attivo: cerco le ufficiali ogni 3 minuti finché la pagina resta aperta.</span></div>` : ''}
+    ${res.info.map(w => `<div class="infobox">${icon('info')}<span>${esc(w)}</span></div>`).join('')}
+    ${res.warnings.map(w => `<div class="warn">${icon('alert')}<span>${esc(w)}</span></div>`).join('')}
+    ${lineupFull(current.lineup) ? '' : `<div class="warn">${icon('clock')}<span>Formazioni non ancora ufficiali: titolarità stimata (percentuale indicata in ogni scheda). Circa 1 ora prima premi "Aggiorna con le ufficiali".</span></div>`}
     ${controls()}
     <div class="tabsbar">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div id="tabbody">${tab === 'goals' ? goalsTab(res) : tab === 'cards' ? cardsTab(res) : tab === 'streaks' ? streakTab(res) : tab === 'data' ? dataTab(res) : studioTab(res)}</div>
@@ -702,15 +682,15 @@ function openScanner() {
   showView('scanner');
   const groups = leagueGroups(dayFixtures);
   const view = $('#scanner');
-  if (!groups.length) { view.innerHTML = '<button class="ghost" id="back2">← Partite</button><p class="muted">Nessuna partita in questa data.</p>'; $('#back2').onclick = goHome; return; }
+  if (!groups.length) { view.innerHTML = `<button class="ghost" id="back2">${icon('back')}Partite</button><p class="muted">Nessuna partita in questa data.</p>`; $('#back2').onclick = goHome; return; }
   view.innerHTML = `
-    <button class="ghost" id="back2">← Partite</button>
-    <div class="card hero" style="margin:12px auto 0">
+    <button class="ghost" id="back2">${icon('back')}Partite</button>
+    <div class="card scan-hero">
       <h1>Scanner giornata</h1>
-      <p class="muted">Studia tutte le partite di un campionato del ${esc(rome($('#date').value + 'T12:00:00', { day: 'numeric', month: 'long' }))}: classifica dei segnali, GOAL/NO GOAL, ammoniti, ritardi e doppia del giorno.</p>
+      <p class="muted">Studia tutte le partite di un campionato del ${esc(rome($('#date').value + 'T12:00:00', { day: 'numeric', month: 'long' }))}: classifica dei segnali (massimo 10 per partita), GOAL/NO GOAL, ammonito e ritardi.</p>
       <div class="row"><select id="scan-league">${groups.map(g => `<option value="${g.league.id}">${g.fav ? '★ ' : ''}${esc(g.league.country)} · ${esc(g.league.name)} (${g.list.length})</option>`).join('')}</select>
-      <button id="scan-go">⚡ Avvia</button></div>
-      <p class="small muted">Ogni partita usa circa 6-10 richieste la prima volta (meno se già studiata). Massimo 15 partite per scansione. Puoi scansionare più campionati: la doppia del giorno usa tutte le selezioni della giornata.</p>
+      <button id="scan-go">${icon('radar')}Avvia la scansione</button></div>
+      <p class="small muted">Ogni partita usa circa 6-10 richieste la prima volta (meno se già studiata). Massimo 15 partite per scansione. Puoi scansionare un campionato alla volta.</p>
     </div>
     <div id="scan-out"></div>`;
   $('#back2').onclick = goHome;
@@ -740,7 +720,7 @@ async function runScanner(leagueId) {
       items.push({ fx, data, ref });
     } catch (e) { term.log(`  saltata: ${e.message}`); }
   }
-  term.log('creo la classifica, i moduli e la doppia del giorno…');
+  term.log('creo la classifica e i moduli…');
   scan = { leagueId, items };
   scanMatch = 'all';
   await new Promise(r => setTimeout(r, 250));
@@ -758,15 +738,11 @@ function renderScan(recalc = false) {
     }
     const res = it.res;
     const tag = `${it.fx.teams.home.name} – ${it.fx.teams.away.name} · ${rome(it.fx.fixture.date, { hour: '2-digit', minute: '2-digit' })}`;
-    for (const s of [...res.visible, ...res.value]) all.push({ s, fx: it.fx, tag });
+    for (const s of res.top10) all.push({ s, fx: it.fx, tag });
     goalsRows.push({ fx: it.fx, tag, res });
-    for (const c of res.cards.slice(0, 5)) cardRows.push({ s: c, fx: it.fx, tag });
+    for (const c of res.cards.slice(0, 3)) cardRows.push({ s: c, fx: it.fx, tag });
     for (const e of res.streaks.top.slice(0, 4)) streakRows.push({ e, fx: it.fx, tag });
   }
-  // selezioni della giornata per la doppia del giorno (giorno delle partite, ora italiana)
-  const date = romeDay(scan.items[0]?.fx.fixture.date || Date.now());
-  saveDaySels(date, all.filter(x => x.s.level !== 'Da evitare' && x.s.p >= 0.45).sort((a, b) => (levelW(b.s.level) - levelW(a.s.level)) || ((b.s.ev ?? -9) - (a.s.ev ?? -9)) || b.s.score - a.s.score).slice(0, 60).map(x => compactSel(x.s, x.fx)));
-  const dd = dayDouble(date);
   const s = getSettings();
   const byMatch = l => (scanMatch === 'all' ? l : l.filter(x => String(x.fx.fixture.id) === scanMatch));
   let rank = byMatch(all).filter(x => applyLevel(x.s.level, s.level));
@@ -775,7 +751,7 @@ function renderScan(recalc = false) {
   const { shown, more } = limit('scan', rank, 24);
   const out = $('#scan-out');
   const applied = scan.items.filter(it => LINEUPS.has(it.fx.fixture.id)).length;
-  const tabs = [['rank', '🏆 Classifica'], ['goals', '⚽ GOAL / NO GOAL'], ['cards', '🟨 Ammoniti'], ['streaks', '⏱ Ritardi']];
+  const tabs = [['rank', icon('podium') + 'Classifica'], ['goals', icon('ball') + 'GOAL / NO GOAL'], ['cards', icon('ycard') + 'Ammoniti'], ['streaks', icon('timer') + 'Ritardi']];
   let body = '';
   if (scanTab === 'goals') {
     const rows = byMatch(goalsRows).map(r => ({ ...r, g: r.res.goals })).sort((a, b) => s.sort === 'p' ? Math.max(b.g.g.btts, b.g.g.noBtts) - Math.max(a.g.g.btts, a.g.g.noBtts) : (Math.max(...b.g.sels.slice(0, 2).map(x => x.ev ?? -9)) - Math.max(...a.g.sels.slice(0, 2).map(x => x.ev ?? -9))));
@@ -784,7 +760,7 @@ function renderScan(recalc = false) {
       <div class="grid">${byMatch(goalsRows).flatMap(r => r.res.goals.sels.slice(0, 2).filter(x => applyLevel(x.level, s.level)).map(x => ({ x, r }))).sort((a, b) => (b.x.ev ?? -9) - (a.x.ev ?? -9) || b.x.p - a.x.p).slice(0, 12).map(({ x, r }, i) => selCard(x, i, r.fx, r.tag)).join('')}</div>`;
   } else if (scanTab === 'cards') {
     const l = byMatch(cardRows).filter(x => applyLevel(x.s.level, s.level)).sort(s.sort === 'p' ? (a, b) => b.s.p - a.s.p : (a, b) => ((b.s.ev ?? -9) - (a.s.ev ?? -9)) || b.s.p - a.s.p);
-    body = l.length ? `<div class="grid">${l.slice(0, 18).map((x, i) => selCard(x.s, i, x.fx, x.tag)).join('')}</div>` : '<p class="muted">Nessun giocatore con dati sufficienti.</p>';
+    body = l.length ? `<div class="grid">${l.slice(0, 18).map((x, i) => selCard(x.s, i, x.fx, x.tag, { noClass: true })).join('')}</div>` : '<p class="muted">Nessun giocatore con dati sufficienti.</p>';
   } else if (scanTab === 'streaks') {
     const l = byMatch(streakRows).sort((a, b) => a.e.pDrought - b.e.pDrought);
     body = l.length ? `<p class="small muted">Un evento non diventa più probabile perché manca da tanto: la probabilità per la prossima partita viene dal modello.</p><div class="sq-grid">${l.slice(0, 24).map(x => streakSquare(x.e, x.fx, x.tag)).join('')}</div>` : '<p class="muted">Nessun ritardo insolito.</p>';
@@ -792,13 +768,11 @@ function renderScan(recalc = false) {
     body = shown.length ? `<div class="grid">${shown.map((x, i) => selCard(x.s, i, x.fx, x.tag)).join('')}</div>${more}` : '<p class="muted">Nessun segnale con i filtri attuali.</p>';
   }
   out.innerHTML = `
-    <div class="topactions" style="margin-top:14px"><span class="muted small">${applied ? `✓ Formazioni ufficiali applicate: ${applied}/${scan.items.length} partite` : 'Titolarità stimata: circa 1 ora prima delle partite aggiorna con le ufficiali.'}</span>
-      <button id="scan-lineups" class="${applied === scan.items.length ? 'ghost' : ''}">📋 Aggiorna con le ufficiali${applied ? ` (${applied}/${scan.items.length})` : ''}</button></div>
-    ${scan.lineupMsg ? `<div class="warn">${esc(scan.lineupMsg)}</div>` : ''}
-    <h3 class="section-title">📅 Doppia del giorno</h3>
-    ${dd.d ? doubleCard(dd.d, 'Doppia del giorno', `Le due selezioni migliori di partite diverse tra ${dd.n} selezioni dello scanner di oggi.`) : '<p class="muted small">Servono almeno due selezioni valide di partite diverse.</p>'}
+    <div class="topactions" style="margin-top:14px"><span class="muted small">${applied ? `Formazioni ufficiali applicate: ${applied}/${scan.items.length} partite` : 'Titolarità stimata: circa 1 ora prima delle partite aggiorna con le ufficiali.'}</span>
+      <button id="scan-lineups" class="${applied === scan.items.length ? 'ghost' : ''}">${icon('clip')}Aggiorna con le ufficiali${applied ? ` (${applied}/${scan.items.length})` : ''}</button></div>
+    ${scan.lineupMsg ? `<div class="warn">${icon('alert')}<span>${esc(scan.lineupMsg)}</span></div>` : ''}
     ${controls()}
-    <div class="ctl" style="margin:6px 0"><span>PARTITA</span><select id="scan-match"><option value="all">Tutte (${scan.items.length})</option>${scan.items.map(it => `<option value="${it.fx.fixture.id}" ${scanMatch === String(it.fx.fixture.id) ? 'selected' : ''}>${esc(it.fx.teams.home.name)} – ${esc(it.fx.teams.away.name)}</option>`).join('')}</select></div>
+    <div class="ctl" style="margin:6px 0"><span>Partita</span><select id="scan-match"><option value="all">Tutte (${scan.items.length})</option>${scan.items.map(it => `<option value="${it.fx.fixture.id}" ${scanMatch === String(it.fx.fixture.id) ? 'selected' : ''}>${esc(it.fx.teams.home.name)} – ${esc(it.fx.teams.away.name)}</option>`).join('')}</select></div>
     <div class="tabsbar">${tabs.map(([k, l]) => `<button data-stab="${k}" class="${scanTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${body}
     <p class="small muted">Stessi modelli dell'analisi singola (arbitro e quote inclusi; infortuni, precedenti e cambi di allenatore solo aprendo la partita).</p>`;
@@ -809,7 +783,7 @@ function renderScan(recalc = false) {
 }
 async function scanLineups() {
   const btn = $('#scan-lineups');
-  btn.disabled = true; btn.textContent = '⏳ Cerco le formazioni…';
+  btn.disabled = true; btn.textContent = 'Cerco le formazioni…';
   let missing = 0;
   for (const it of scan.items) {
     try { const lu = await fetchLineup(it.fx.fixture.id); if (lu) { LINEUPS.set(it.fx.fixture.id, mergeLineups(LINEUPS.get(it.fx.fixture.id), lu)); if (!lineupFull(lu)) missing++; } else missing++; } catch { missing++; }
@@ -819,7 +793,7 @@ async function scanLineups() {
 }
 
 // ---------- Navigazione ----------
-function showView(v) { for (const id of ['picker', 'scanner', 'analysis', 'lab']) $('#' + id)?.classList.toggle('hidden', id !== v); scrollTo(0, 0); }
+function showView(v) { for (const id of ['picker', 'scanner', 'analysis', 'lab']) { const el = $('#' + id); el?.classList.toggle('hidden', id !== v); el?.classList.toggle('view-in', id === v); } scrollTo(0, 0); }
 function goHome() { showView('picker'); }
 
 $('#date').value = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Rome' });
@@ -831,6 +805,7 @@ $('#lab-btn')?.addEventListener('click', () => { showView('lab'); openLab({ spor
 $('#home-link').onclick = goHome;
 $('#pass-save').onclick = () => { store.set('fa-pass', $('#pass').value); $('#pass-box').classList.add('hidden'); loadDay(); };
 window.addEventListener('popstate', goHome);
+initShell({ sport: 'calcio', modelVersion: MODEL_VERSION });
 initSlip({
   onChange: () => {
     if (!$('#analysis').classList.contains('hidden') && current) renderAnalysis(false);
