@@ -8,7 +8,7 @@ const pct = p => (p == null ? '–' : Math.round(p * 100) + '%');
 
 // ---------- Icone (sprite SVG incluso nelle pagine) ----------
 export const icon = (n, cls = '') => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
-export const markSvg = (cls = 'mark') => `<svg class="${cls}" viewBox="0 0 48 48" aria-hidden="true"><use href="#bl-mark"/></svg>`;
+export const markSvg = (cls = 'mark') => `<svg class="${cls}" viewBox="0 0 120 120" aria-hidden="true"><use href="#bl-mark"/></svg>`;
 
 // ---------- Impostazioni salvate ----------
 const KEY = 'fa-settings';
