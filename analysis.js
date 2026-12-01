@@ -1,674 +1,687 @@
-// Motore di analisi Calcio · versione 9
-// Segue il manuale "Studio dei segnali": incrocio produzione/concessione, correttivo casa/trasferta,
-// tassi ogni 90' pesati sul recente (5/10/15 partite), regressione verso la media del ruolo,
-// concessione avversaria PER POSIZIONE, duelli diretti, arbitro, binomiale negativa,
-// scala completa delle linee (prudenti, centrali, ambiziose) con quota giusta e quota minima di valore.
-// Nessun numero viene inventato: tutto deriva dalle partite scaricate da API-Football.
+// Motore di analisi Calcio · versione 11 (riscrittura del motore di studio).
+//
+// Componenti indipendenti:
+//   fb-data.js      raccolta e normalizzazione dei dati API-Football
+//   fb-strength.js  forza delle squadre (quote 1X2, ClubElo, livello del campionato)
+//   fb-models.js    modelli per mercato (statistiche di squadra, gol Dixon-Coles)
+//   fb-players.js   giocatori: titolarità, posizione, duelli, proiezioni
+//   fb-cards.js     modulo Giocatore ammonito
+//   fb-streaks.js   modulo Ritardo statistico
+//   value.js        quote, valore atteso, calibrazione, classi, doppie, metriche
+// Questo file mette insieme i pezzi: costruisce le selezioni, cerca ATTIVAMENTE le contraddizioni
+// (non solo le conferme), assegna l'affidabilità e la classe.
+import { FINISHED, TEAM_METRICS, compactFixture, gridFromLineups, slimFixture, seasonRows } from './fb-data.js';
+import { makeRatings, normTeam, LEAGUE_LEVEL, UEFA } from './fb-strength.js';
+import { METRICS, mergeParams, teamSample, teamMetricModel, blendMarket, lineProb, goalsModel, scoreMatrix, goalMarkets, fitMarketLambdas, totalOf } from './fb-models.js';
+import { PLAYER_MARKETS, projectPlayers, playerLineProb, squad, zoneBaselines, realDuels } from './fb-players.js';
+import { cardsModule } from './fb-cards.js';
+import { streaksModule } from './fb-streaks.js';
+import { calibrate, priceInfo, classifyFb, relLabel, FB, LEVEL_W, levelW, bestDouble } from './value.js';
+import { clamp, meanOf, nbAtLeast, nbMedian } from './prob.js';
 
-import { nbAtLeast } from './prob.js';
-
-export const LEVELS = { TOP: 'Top', MF: 'Molto forte', F: 'Forte', INT: 'Interessante' };
-export const LEVEL_W = { Top: 5, 'Molto forte': 4, Forte: 3, Buona: 2, Interessante: 1 };
-const LV = LEVELS;
-
-const STAT_MAP = {
-  'Total Shots': 'shots', 'Shots on Goal': 'sot', 'Fouls': 'fouls',
-  'Corner Kicks': 'corners', 'Offsides': 'offsides', 'Yellow Cards': 'cards',
-};
-export const TEAM_METRICS = {
-  shots: 'Tiri', sot: 'Tiri in porta', fouls: 'Falli', corners: 'Corner', offsides: 'Fuorigioco', cards: 'Cartellini',
-};
-
-// Mercati individuali (ordine = priorità del manuale)
-export const PLAYER_MARKETS = {
-  shots:    { label: 'Tiri totali',    ks: [1, 2, 3, 4, 5], unit: 'tiri', prio: 6 },
-  foulsC:   { label: 'Falli commessi', ks: [1, 2, 3],       unit: 'falli', prio: 5 },
-  foulsD:   { label: 'Falli subiti',   ks: [1, 2, 3, 4],    unit: 'falli subiti', prio: 5 },
-  sot:      { label: 'Tiri in porta',  ks: [1, 2, 3],       unit: 'tiri in porta', prio: 4 },
-  offsides: { label: 'Fuorigioco',     ks: [1, 2],          unit: 'fuorigioco', prio: 3 },
-  ycard:    { label: 'Ammonizione',    ks: [1],             unit: 'gialli', prio: 1 },
-};
-const TEAM_PRIO = { shots: 7, fouls: 5, sot: 4, offsides: 3, corners: 2, cards: 1 };
-
-// Variabilità tipica (varianza/media) usata come punto di partenza della binomiale negativa
-const PHI_P = { shots: 1.25, sot: 1.15, foulsC: 1.15, foulsD: 1.2, offsides: 1.3, ycard: 1 };
-const PHI_T = { shots: 1.3, sot: 1.25, fouls: 1.2, corners: 1.35, offsides: 1.45, cards: 1.25 };
-// Peso del casa/trasferta: 25% per tiri/corner (manuale), meno per le statistiche più instabili
-const VENUE_W = { shots: 0.25, sot: 0.25, corners: 0.25, fouls: 0.15, offsides: 0.15, cards: 0.15 };
-const DECAY = 0.92; // peso di ogni partita rispetto a quella successiva (le recenti contano di più)
-
-const num = v => (v == null || v === '' ? 0 : parseFloat(v) || 0);
-const mean = a => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+export { FINISHED, TEAM_METRICS, compactFixture, gridFromLineups, slimFixture, PLAYER_MARKETS, LEVEL_W };
+export const LEVELS = FB;
+export const MODEL_VERSION = 'calcio-11.0';
 export const r1 = v => Math.round(v * 10) / 10;
-const r2 = v => Math.round(v * 100) / 100;
 const fmt = v => String(r1(v)).replace('.', ',');
 const pct = p => Math.round(p * 100) + '%';
-export const FINISHED = new Set(['FT', 'AET', 'PEN']);
-const wts = n => Array.from({ length: n }, (_, i) => Math.pow(DECAY, i));
-function wmean(list, get) {
-  const w = wts(list.length);
-  let s = 0, t = 0;
-  list.forEach((x, i) => { s += w[i] * get(x); t += w[i]; });
-  return t ? s / t : 0;
-}
-function dispersion(vals) {
-  if (vals.length < 4) return null;
-  const m = mean(vals);
-  if (m <= 0) return null;
-  const v = vals.reduce((s, x) => s + (x - m) ** 2, 0) / (vals.length - 1);
-  return v / m;
-}
-// Calibrazione prudente: nessuna frequenza storica è una certezza (il manuale lo vieta)
-const calib = (p, k) => clamp(0.5 + (p - 0.5) * (k >= 3 ? 0.88 : 0.93), 0.02, 0.96);
-const fairOf = p => r2(1 / p);
-const targetOf = p => r2(1.05 / p); // quota da cui la giocata ha almeno +5% di valore atteso
+const PRIO = { shots: 1, pshots: 2, fouls: 3, sot: 4, offsides: 5, corners: 6, cards: 7, goals: 8 };
+export const PRIO_LABEL = { 1: 'Tiri squadra', 2: 'Tiri giocatori', 3: 'Falli e duelli', 4: 'Tiri in porta', 5: 'Fuorigioco', 6: 'Corner', 7: 'Cartellini', 8: 'Gol' };
+const VOLUME = new Set(['shots', 'sot', 'corners', 'offsides']);
 
-// ---------- Formazioni → posizione in campo ----------
-// Reparto (G/D/M/F) e fascia (0 = un lato, 1 = l'altro) dalla griglia delle formazioni
-export function gridFromLineups(lineups) {
-  const grid = {};
-  for (const t of lineups || []) {
-    const rows = {};
-    for (const x of t.startXI || []) {
-      const p = x.player;
-      if (!p || !p.grid) continue;
-      const [r, c] = String(p.grid).split(':').map(Number);
-      if (!r || !c) continue;
-      (rows[r] ||= []).push({ id: p.id, c });
+export const sigKey = s => s.type === 'player' ? `${s.player.id}-${s.mkey}-${s.k}` : s.type === 'goals' ? `goals-${s.mkt}` : `${s.label}-${s.line}`;
+const gOf = (delta, D) => (delta == null || !D ? 1 : Math.pow(10, delta / D));
+
+// ---------- Quote Bet365 da API-Football ----------
+export function parseOdds(resp) {
+  const bks = resp?.[0]?.bookmakers || [];
+  const bk = bks.find(b => b.id === 8) || bks[0];
+  if (!bk) return null;
+  const out = { book: bk.name, x12: null, ou: {}, btts: null, btts1h: null, btts2h: null, booking: {} };
+  const pairs = bet => {
+    const lines = {};
+    for (const x of bet.values || []) {
+      const mm = String(x.value).match(/^(Over|Under)\s+([\d.]+)/i);
+      if (!mm) continue;
+      const L = parseFloat(mm[2]);
+      if (Math.abs((L % 1) - 0.5) > 1e-6) continue;
+      (lines[L] ||= { line: L })[mm[1].toLowerCase()] = parseFloat(x.odd);
     }
-    const keys = Object.keys(rows).map(Number);
-    if (!keys.length) continue;
-    const maxRow = Math.max(...keys), g = {};
-    for (const [r, list] of Object.entries(rows)) {
-      const row = Number(r);
-      const zone = row === 1 ? 'G' : row === maxRow ? 'F' : row === 2 ? 'D' : 'M';
-      for (const p of list) g[p.id] = { zone, lat: list.length > 1 ? (p.c - 1) / (list.length - 1) : 0.5 };
-    }
-    grid[t.team.id] = g;
-  }
-  return grid;
-}
-
-// Riduce una partita completa di API-Football a un formato compatto (entrambe le squadre)
-export function compactFixture(f) {
-  const teams = {};
-  for (const s of f.statistics || []) {
-    const o = {};
-    for (const it of s.statistics || []) {
-      const k = STAT_MAP[it.type];
-      if (k) o[k] = num(it.value);
-    }
-    if (Object.keys(o).length) teams[s.team.id] = o;
-  }
-  const players = {};
-  for (const t of f.players || []) {
-    players[t.team.id] = (t.players || []).map(p => {
-      const st = (p.statistics || [])[0] || {};
-      const g = st.games || {};
-      return {
-        id: p.player.id, name: p.player.name, photo: p.player.photo,
-        min: num(g.minutes), pos: g.position || '', sub: !!g.substitute,
-        shots: num(st.shots?.total), sot: num(st.shots?.on),
-        foulsC: num(st.fouls?.committed), foulsD: num(st.fouls?.drawn),
-        offsides: num(st.offsides), ycard: num(st.cards?.yellow) + num(st.cards?.red) > 0 ? 1 : 0,
-        drib: num(st.dribbles?.attempts), tkl: num(st.tackles?.total),
-      };
-    }).filter(p => p.min > 0);
-  }
-  return {
-    grid: gridFromLineups(f.lineups),
-    id: f.fixture.id, date: f.fixture.date,
-    league: { id: f.league.id, name: f.league.name },
-    home: { id: f.teams.home.id, name: f.teams.home.name },
-    away: { id: f.teams.away.id, name: f.teams.away.name },
-    teams, players,
+    return Object.values(lines).filter(p => p.over && p.under);
   };
-}
-
-// ---------- Squadre ----------
-function teamRecords(teamId, fixtures) {
-  return fixtures.map(fx => {
-    const isHome = fx.home.id === teamId;
-    const oppId = isHome ? fx.away.id : fx.home.id;
-    const own = fx.teams[teamId], opp = fx.teams[oppId];
-    return { fx, isHome, own, opp, oppName: isHome ? fx.away.name : fx.home.name, ok: !!(own && opp && 'shots' in own && 'shots' in opp) };
-  });
-}
-
-function summarize(recs) {
-  const ok = recs.filter(r => r.ok).slice(0, 15);
-  const has = m => r => m in r.own && m in r.opp;
-  const block = (list, weighted) => {
-    const made = {}, conc = {};
-    for (const m of Object.keys(TEAM_METRICS)) {
-      const l = list.filter(has(m));
-      made[m] = r1(weighted ? wmean(l, r => r.own[m]) : mean(l.map(r => r.own[m])));
-      conc[m] = r1(weighted ? wmean(l, r => r.opp[m]) : mean(l.map(r => r.opp[m])));
-    }
-    return { n: list.length, made, conc };
-  };
-  return {
-    gen: block(ok, true), l5: block(ok.slice(0, 5)), l10: block(ok.slice(0, 10)), l15: block(ok),
-    home: block(ok.filter(r => r.isHome)), away: block(ok.filter(r => !r.isHome)),
-    recs: ok,
-  };
-}
-
-// Indice atteso = (produzione T + concessione O) / 2, con correttivo casa/trasferta pesato sul campione
-function crossIdx(T, O, m, tHome) {
-  const tv = tHome ? T.home : T.away, ov = tHome ? O.away : O.home;
-  const w = VENUE_W[m] ?? 0.2;
-  const bl = (g, v, n) => (n >= 3 ? (1 - w * Math.min(1, n / 5)) * g + w * Math.min(1, n / 5) * v : g);
-  return (bl(T.gen.made[m], tv.made[m], tv.n) + bl(O.gen.conc[m], ov.conc[m], ov.n)) / 2;
-}
-
-// Precedenti: valori nelle ultime sfide dirette
-function h2hOf(vals, test) {
-  if (!vals.length) return null;
-  const hits = vals.filter(test).length;
-  const v = vals.length < 2 ? 0 : hits === vals.length ? 1 : hits / vals.length < 0.5 ? -1 : 0;
-  return { hits, n: vals.length, vals, v };
-}
-const h2hText = h => (h ? ` Precedenti: ${h.hits}/${h.n} (${h.vals.map(fmt).join(' · ')}).` : '');
-
-const fac = (key, label, v, note) => ({ key, label, v, note });
-
-// ---------- Mercati di squadra: scala completa di over e under ----------
-// dev = quanto l'incrocio di QUESTA partita si scosta dalla norma (1,20 = +20%): senza scostamento
-// una linea "sicura" è solo una linea bassa, non un segnale. Per gli under dev è già invertito.
-function teamLevel({ p, fo, fp, z, refv, dev }) {
-  const devV = dev >= 1.1 ? 1 : dev < 0.97 ? -1 : 0;
-  const goods = (fo >= 0.7) + (fp >= 0.7) + (z >= 0.75) + (refv > 0) + (devV > 0);
-  const bads = (fo < 0.5) + (fp < 0.5) + (refv < 0) + (devV < 0);
-  let level = null;
-  if (p >= 0.72 && dev >= 1.2 && fo >= 0.7 && fp >= 0.7 && z >= 0.9 && bads === 0) level = LV.TOP;
-  else if (p >= 0.65 && dev >= 1.1 && fo >= 0.6 && fp >= 0.6 && bads === 0) level = LV.MF;
-  else if (p >= 0.55 && dev >= 1.0 && Math.min(fo, fp) >= 0.5 && bads <= 1) level = LV.F;
-  else if (p >= 0.42 && dev >= 0.97 && Math.max(fo, fp) >= 0.6 && bads <= 1) level = LV.INT;
-  const score = clamp(Math.round(42 * p + 30 * clamp((dev - 0.95) / 0.35, 0, 1) + 6 * goods - 9 * bads + 5 * clamp(z, 0, 1.5)), 0, 100);
-  return { level, score, goods, bads, devV };
-}
-
-function teamMarkets(ctx) {
-  const { A, B, names, ref, h2h, ids, cross, minFair, leagueBase } = ctx;
-  const head = [], value = [];
-  const refMult = m => {
-    if (!ref) return 1;
-    if (m === 'fouls' && ref.base) return clamp(1 + 0.5 * (ref.avg / ref.base - 1), 0.9, 1.12);
-    if (m === 'cards' && ref.cardsAvg && ref.cardsBase) return clamp(1 + 0.5 * (ref.cardsAvg / ref.cardsBase - 1), 0.88, 1.15);
-    return 1;
-  };
-  const refGrade = m => (!ref ? null : m === 'fouls' ? ref.grade : m === 'cards' ? ref.cardsGrade : null);
-  const has = m => r => m in r.own && m in r.opp;
-  const h2hVal = (fx, m, scope) => {
-    const a = fx.teams[ids.A]?.[m], b = fx.teams[ids.B]?.[m];
-    if (a == null || b == null) return null;
-    return scope === 'A' ? a : scope === 'B' ? b : a + b;
-  };
-
-  for (const m of Object.keys(TEAM_METRICS)) {
-    for (const scope of ['A', 'B', 'T']) {
-      const T = scope === 'B' ? B : A, O = scope === 'B' ? A : B;
-      let mu, ownS, oppS, ownName, oppName;
-      if (scope === 'T') {
-        mu = cross[m].A + cross[m].B;
-        ownS = A.recs.filter(has(m)).map(r => r.own[m] + r.opp[m]);
-        oppS = B.recs.filter(has(m)).map(r => r.own[m] + r.opp[m]);
-        ownName = `partite ${names.A}`; oppName = `partite ${names.B}`;
-      } else {
-        mu = cross[m][scope];
-        ownS = T.recs.filter(has(m)).map(r => r.own[m]);
-        oppS = O.recs.filter(has(m)).map(r => r.opp[m]);
-        ownName = names[scope]; oppName = `concessi da ${names[scope === 'A' ? 'B' : 'A']}`;
+  const yesNo = bet => { const v = Object.fromEntries((bet.values || []).map(x => [String(x.value).toLowerCase(), parseFloat(x.odd)])); return v.yes > 1 && v.no > 1 ? { yes: v.yes, no: v.no } : null; };
+  const put = (metric, scope, pr) => { if (pr.length) (out.ou[metric] ||= {})[scope] = pr; };
+  for (const bet of bk.bets || []) {
+    const name = String(bet.name || '');
+    if (/^match winner$/i.test(name)) {
+      const v = Object.fromEntries((bet.values || []).map(x => [x.value, parseFloat(x.odd)]));
+      if (v.Home > 1 && v.Draw > 1 && v.Away > 1) {
+        const s = 1 / v.Home + 1 / v.Draw + 1 / v.Away;
+        out.x12 = { pH: 1 / v.Home / s, pD: 1 / v.Draw / s, pA: 1 / v.Away / s, odds: { H: v.Home, D: v.Draw, A: v.Away } };
       }
-      if (ownS.length < 6 || oppS.length < 6 || !(mu > 0)) continue;
-      mu *= refMult(m);
-      const norm = (leagueBase[m] || mu / (scope === 'T' ? 2 : 1)) * (scope === 'T' ? 2 : 1);
-      const devRaw = mu / norm;
-      const all = [...ownS, ...oppS];
-      const phi = clamp(((dispersion(all) ?? PHI_T[m]) * all.length + PHI_T[m] * 12) / (all.length + 12), 1.0, 3);
-      const sd = Math.sqrt(mu * phi);
-      const rg = refGrade(m), refv = rg ? (rg === 'alto' ? 1 : rg === 'basso' ? -1 : 0) : null;
-      const label = scope === 'T' ? `${TEAM_METRICS[m]} totali partita` : `${TEAM_METRICS[m]} ${names[scope]}`;
-      const hv = h2h.map(fx => h2hVal(fx, m, scope)).filter(v => v != null);
-
-      for (const dir of ['over', 'under']) {
-        const lines = [];
-        const lo = Math.max(dir === 'over' ? 1 : 0, Math.floor(mu * 0.45)), hi = Math.ceil(mu * 1.6) + 1;
-        for (let k = lo; k <= hi; k++) {
-          const test = dir === 'over' ? v => v >= k : v => v <= k;
-          const pm = dir === 'over' ? nbAtLeast(mu, phi, k) : 1 - nbAtLeast(mu, phi, k + 1);
-          const ho = ownS.filter(test).length, hp = oppS.filter(test).length;
-          const fo = ho / ownS.length, fp = hp / oppS.length;
-          const hW = (wmean(ownS, x => +test(x)) + wmean(oppS, x => +test(x))) / 2;
-          const p = calib((hW * 12 + 8 * pm) / 20, 1);
-          const z = dir === 'over' ? (mu - (k - 0.5)) / sd : ((k + 0.5) - mu) / sd;
-          const dev = dir === 'over' ? devRaw : 1 / devRaw;
-          const ev = teamLevel({ p, fo, fp, z, refv, dev });
-          if (!ev.level) continue;
-          const hh = h2hOf(hv, test);
-          const factors = [
-            fac('dev', 'Incrocio', ev.devV),
-            fac('own', scope === 'T' ? names.A : 'Squadra', fo >= 0.7 ? 1 : fo < 0.5 ? -1 : 0),
-            fac('opp', scope === 'T' ? names.B : 'Avversaria', fp >= 0.7 ? 1 : fp < 0.5 ? -1 : 0),
-            fac('margin', 'Margine', z >= 0.75 ? 1 : z < 0.2 ? -1 : 0),
-          ];
-          if (refv != null) factors.push(fac('ref', 'Arbitro', refv));
-          if (hh) factors.push(fac('h2h', 'Precedenti', hh.v));
-          const line = dir === 'over' ? `Over ${fmt(k - 0.5)}` : `Under ${fmt(k + 0.5)}`;
-          lines.push({
-            type: 'team', label, line, metric: m, scope, team: scope === 'T' ? null : names[scope], dir, k,
-            hits: ho + hp, n: ownS.length + oppS.length, r: (ho + hp) / (ownS.length + oppS.length),
-            fo: { h: ho, n: ownS.length, name: ownName }, fp: { h: hp, n: oppS.length, name: oppName },
-            expected: r1(mu), norm: r1(norm), dev: r2(devRaw), p, fair: fairOf(p), target: targetOf(p), odds: fairOf(p),
-            level: ev.level, score: ev.score, factors, h2h: hh, prio: TEAM_PRIO[m],
-            series: [...ownS.slice(0, 10)].reverse().map(test),
-            text: `Indice atteso ${fmt(mu)} ${TEAM_METRICS[m].toLowerCase()} (norma ${fmt(norm)}, ${devRaw >= 1 ? '+' : ''}${Math.round((devRaw - 1) * 100)}%). ${ownName}: ${ho}/${ownS.length} · ${oppName}: ${hp}/${oppS.length}. Probabilità stimata ${pct(p)}.${h2hText(hh)}`,
-          });
-        }
-        if (!lines.length) continue;
-        for (const l of lines) l.ladder = lines.map(x => ({ k: x.k, line: x.line, p: x.p, fair: x.fair, level: x.level }));
-        const pool = lines.filter(l => l.fair >= minFair);
-        const best = pool.sort((a, b) => LEVEL_W[b.level] - LEVEL_W[a.level] || b.fair - a.fair)[0];
-        if (best) head.push(best);
-        // Linea a quota più alta: la più ambiziosa ancora sostenuta dai dati (Forte), altrimenti Interessante con incrocio a favore
-        const val = lines.filter(l => l !== best && l.fair >= 1.6 && l.fair <= 3.6 && (!best || l.fair > best.fair) &&
-          (LEVEL_W[l.level] >= 3 || (l.level === LV.INT && (dir === 'over' ? devRaw : 1 / devRaw) >= 1.05)))
-          .sort((a, b) => LEVEL_W[b.level] - LEVEL_W[a.level] || b.fair - a.fair)[0];
-        if (val) value.push({ ...val, kind: 'valore' });
-      }
+      continue;
     }
-  }
-  // Un solo verso per mercato: tra over e under della stessa statistica tengo il più forte
-  const byKey = new Map();
-  for (const s of head) {
-    const k = s.metric + s.scope, o = byKey.get(k);
-    if (!o || s.score > o.score) byKey.set(k, s);
-  }
-  const keep = new Set(byKey.values());
-  return { head: head.filter(s => keep.has(s)), value: value.filter(v => [...keep].some(s => s.metric === v.metric && s.scope === v.scope && s.dir === v.dir)) };
-}
-
-// ---------- Giocatori ----------
-function playerPool(teamId, fixtures) {
-  const withP = fixtures.filter(fx => (fx.players[teamId] || []).length);
-  const pool = new Map();
-  withP.forEach((fx, idx) => {
-    const isHome = fx.home.id === teamId;
-    for (const p of fx.players[teamId]) {
-      if (!pool.has(p.id)) pool.set(p.id, { id: p.id, name: p.name, photo: p.photo, pos: p.pos, apps: [] });
-      pool.get(p.id).apps.push({ ...p, isHome, idx, date: fx.date, oppName: isHome ? fx.away.name : fx.home.name, g: fx.grid?.[teamId]?.[p.id] });
+    if (/both teams (to )?score/i.test(name)) {
+      if (/first half|1st half/i.test(name)) out.btts1h = yesNo(bet);
+      else if (/second half|2nd half/i.test(name)) out.btts2h = yesNo(bet);
+      else if (!/half|minute|both halves/i.test(name)) out.btts = yesNo(bet);
+      continue;
     }
-  });
-  return { pool: [...pool.values()], teamMatches: withP.length };
-}
-
-// lineup.teams = squadre di cui conosciamo l'undici (può uscire prima una sola squadra)
-const hasLineup = (lineup, teamId) => !!lineup && (!lineup.teams || lineup.teams.has(teamId));
-function titolarita(pl, teamMatches, lineup, teamId) {
-  if (hasLineup(lineup, teamId)) return lineup.ids.has(pl.id) ? { label: lineup.source === 'manuale' ? 'ufficiale (inserita da te)' : 'ufficiale', ok: true, s5: 0, last5: 0, official: true } : null;
-  const last5 = Math.min(5, teamMatches);
-  const s5 = pl.apps.filter(a => a.idx < 5 && !a.sub).length;
-  const startedLast = pl.apps.some(a => a.idx === 0 && !a.sub);
-  if (s5 >= last5 - 1 && last5 >= 4 && startedLast) return { label: s5 === last5 ? 'molto probabile' : 'probabile', ok: true, s5, last5 };
-  if (s5 >= 3) return { label: 'incerta', ok: false, s5, last5 };
-  return null;
-}
-
-// Posizione tipica (reparto più frequente + fascia media)
-function typicalPos(pl, lineup) {
-  const off = lineup?.grid?.get(pl.id);
-  if (off) return off;
-  const gs = pl.apps.filter(a => !a.sub && a.g).slice(0, 10).map(a => a.g);
-  if (gs.length < 3) return null;
-  const cnt = {};
-  for (const g of gs) cnt[g.zone] = (cnt[g.zone] || 0) + 1;
-  const zone = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0][0];
-  const lats = gs.filter(g => g.zone === zone).map(g => g.lat);
-  return { zone, lat: mean(lats) };
-}
-const ZONE_NAME = { D: 'difensori', M: 'centrocampisti', F: 'attaccanti', G: 'portieri' };
-const zoneOf = (fx, tid, p) => fx.grid?.[tid]?.[p.id]?.zone || p.pos || null;
-const latOf = (fx, tid, p) => fx.grid?.[tid]?.[p.id]?.lat ?? null;
-const per90 = (stat, min) => (min > 0 ? stat / min * 90 : 0);
-
-// Media ogni 90' per reparto di tutti i titolari presenti nei dati (anche gli avversari): il "punto di ritorno"
-function zoneBaselines(fixtures) {
-  const acc = {};
-  const keys = [...Object.keys(PLAYER_MARKETS), 'drib'];
-  for (const fx of fixtures) {
-    for (const [tid, list] of Object.entries(fx.players || {})) {
-      for (const p of list) {
-        if (p.sub || p.min < 45) continue;
-        for (const z of [zoneOf(fx, tid, p), 'ALL']) {
-          if (!z || z === 'G') continue;
-          const b = (acc[z] ||= { min: 0 });
-          b.min += p.min;
-          for (const k of keys) b[k] = (b[k] || 0) + (p[k] || 0);
-        }
-      }
+    if (/book|carded|to be shown/i.test(name)) {
+      for (const x of bet.values || []) if (!/^(over|under|yes|no)\b/i.test(String(x.value))) out.booking[normTeam(x.value)] = parseFloat(x.odd);
+      continue;
     }
-  }
-  const out = {};
-  for (const [z, b] of Object.entries(acc)) {
-    out[z] = { min: b.min };
-    for (const k of keys) out[z][k] = per90(b[k], b.min);
+    if (/half|1st|2nd|asian|1x2|odd|even|exact|handicap|race|first|last|minute|3 way|range/i.test(name)) continue;
+    if (/^goals over\/under$/i.test(name)) { put('goals', 'T', pairs(bet)); continue; }
+    if (/^total - home$/i.test(name)) { put('goals', 'A', pairs(bet)); continue; }
+    if (/^total - away$/i.test(name)) { put('goals', 'B', pairs(bet)); continue; }
+    const metric = /corner/i.test(name) ? 'corners' : /card/i.test(name) ? 'cards' : /shot.?on.?(goal|target)/i.test(name) ? 'sot' : /foul/i.test(name) ? 'fouls' : null;
+    if (!metric) continue;
+    put(metric, /home/i.test(name) ? 'A' : /away/i.test(name) ? 'B' : 'T', pairs(bet));
   }
   return out;
 }
 
-// Quanto una squadra CONCEDE ai giocatori avversari di un reparto (e, se possibile, della stessa fascia)
-function concededTo(teamId, fixtures, zone, lat, m) {
-  const collect = useLat => {
-    let s = 0, min = 0;
-    for (const fx of fixtures) {
-      for (const [tid, list] of Object.entries(fx.players || {})) {
-        if (Number(tid) === teamId) continue;
-        for (const p of list) {
-          if (p.sub || p.min < 45 || zoneOf(fx, tid, p) !== zone) continue;
-          const l = latOf(fx, tid, p);
-          if (useLat && (l == null || Math.abs(l - lat) > 0.3)) continue;
-          s += p[m] || 0; min += p.min;
-        }
-      }
-    }
-    return { rate: per90(s, min), min };
-  };
-  if (lat != null && (lat <= 0.25 || lat >= 0.75)) {
-    const side = collect(true);
-    if (side.min >= 450) return { ...side, side: true };
+// Dalle quote over/under alla media attesa dal bookmaker (linea più vicina al 50/50)
+export function marketMean(pairs, phi) {
+  let best = null;
+  for (const p of pairs || []) {
+    if (!(p.over > 1 && p.under > 1)) continue;
+    const po = (1 / p.over) / (1 / p.over + 1 / p.under);
+    if (!best || Math.abs(po - 0.5) < Math.abs(best.po - 0.5)) best = { ...p, po };
   }
-  return { ...collect(false), side: false };
+  if (!best) return null;
+  const k = Math.floor(best.line) + 1;
+  let lo = 0.05, hi = 60;
+  for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (nbAtLeast(mid, phi, k) < best.po) lo = mid; else hi = mid; }
+  return { mu: (lo + hi) / 2, line: best.line, pOver: best.po };
 }
-// Quanto producono i giocatori di un reparto della squadra stessa (es. quanti falli subiscono i suoi attaccanti)
-function producedBy(teamId, fixtures, zone, m) {
-  let s = 0, min = 0;
-  for (const fx of fixtures) for (const p of fx.players?.[teamId] || []) {
-    if (p.sub || p.min < 45 || zoneOf(fx, teamId, p) !== zone) continue;
-    s += p[m] || 0; min += p.min;
-  }
-  return { rate: per90(s, min), min };
+const ouOdds = (pairs, dir, k) => {
+  const L = dir === 'over' ? k - 0.5 : k + 0.5;
+  const p = (pairs || []).find(x => Math.abs(x.line - L) < 1e-6);
+  return p ? { odds: dir === 'over' ? p.over : p.under, other: dir === 'over' ? p.under : p.over } : null;
+};
+
+// ---------- Selezione: prezzo, affidabilità, classe ----------
+function finalize(sel, ctx) {
+  sel.key = sigKey(sel);
+  const user = ctx.userOdds?.get?.(sel.key);
+  if (user > 1) { sel.odds = user; sel.oddsSrc = 'utente'; sel.oddsOther = null; }
+  else if (sel.apiOdds > 1) { sel.odds = sel.apiOdds; sel.oddsSrc = 'Bet365 (API)'; sel.oddsOther = sel.apiOther || null; }
+  else { sel.odds = null; sel.oddsSrc = null; }
+  // scenario prudente (25° percentile dell'incertezza): serve a verificare che il valore regga anche se la stima è un po' ottimista
+  sel.pQ = clamp(sel.p - 0.53 * (sel.p - Math.min(sel.p, sel.pLow ?? sel.p)), 0.001, 0.999);
+  Object.assign(sel, priceInfo({ p: sel.p, pLow: sel.pQ, odds: sel.odds, oddsOther: sel.oddsOther }));
+  const majors = sel.cons.filter(c => c.sev === 'major').length, minors = sel.cons.length - majors;
+  sel.rel = clamp((sel.relBase ?? 0.6) - 0.07 * minors - 0.22 * majors, 0, 1);
+  sel.relLabel = relLabel(sel.rel);
+  const c = classifyFb({ p: sel.p, ev: sel.ev, evLow: sel.evLow, rel: sel.rel, cons: sel.cons });
+  sel.level = c.level; sel.why = c.why || null; sel.pending = !!c.pending;
+  sel.score = sel.ev != null ? Math.round(clamp(55 + 320 * sel.ev, 0, 100)) : Math.round(clamp(100 * (0.55 * sel.p + 0.45 * sel.rel) - 6 * minors, 0, 100));
+  return sel;
 }
-const shrinkRatio = (ratio, min, full = 1500) => 1 + (ratio - 1) * Math.min(1, min / full);
+const better = (a, b) => (levelW(b.level) - levelW(a.level)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.score - a.score);
 
-export function squad(teamId, fixtures, lineup) {
-  const { pool, teamMatches } = playerPool(teamId, fixtures);
-  return pool.map(pl => {
-    const starts = pl.apps.filter(a => !a.sub).slice(0, 15);
-    const tit = titolarita(pl, teamMatches, lineup, teamId);
-    const min = starts.reduce((t, a) => t + a.min, 0);
-    const sum = k => starts.reduce((t, a) => t + (a[k] || 0), 0);
-    return {
-      id: pl.id, name: pl.name, pos: typicalPos(pl, lineup), ok: !!(tit && tit.ok) && starts.length >= 3,
-      fc: per90(sum('foulsC'), min), fd: per90(sum('foulsD'), min), drib: per90(sum('drib'), min),
-    };
-  }).filter(p => p.pos && p.pos.zone !== 'G');
+// Scegli la linea da mostrare: con quote → valore atteso più alto; senza → la più probabile che paga almeno la quota giusta minima
+function pickLine(lines, minFair) {
+  const ok = lines.filter(l => l.level !== FB.NO);
+  const withOdds = ok.filter(l => l.ev != null);
+  if (withOdds.length) return withOdds.sort((a, b) => b.ev - a.ev)[0];
+  return ok.filter(l => l.fair >= minFair && l.p >= 0.5).sort((a, b) => b.p - a.p)[0] || null;
 }
-
-const FACING = { F: 'D', D: 'F', M: 'M' };
-function directOpponents(pos, oppSquad) {
-  if (!pos || pos.zone === 'G') return [];
-  const target = FACING[pos.zone], mirror = 1 - pos.lat;
-  return oppSquad.filter(o => o.ok && o.pos.zone === target && Math.abs(o.pos.lat - mirror) <= 0.34)
-    .sort((a, b) => Math.abs(a.pos.lat - mirror) - Math.abs(b.pos.lat - mirror)).slice(0, 2);
+function pickValue(lines, best) {
+  return lines.filter(l => l !== best && l.level !== FB.NO && l.fair >= 1.6 && l.fair <= 3.6 && l.p >= 0.3 && (!best || l.fair > best.fair))
+    .sort((a, b) => ((b.ev ?? -9) - (a.ev ?? -9)) || (b.p * b.rel - a.p * a.rel))[0] || null;
 }
-
-function playerLevel({ p, prim, forma, minuti, goods, bads, n, ok, ycard }) {
-  let level = null;
-  if (ycard) {
-    if (p >= 0.3 && prim >= 1.15 && bads === 0) level = LV.INT;
-  } else if (p >= 0.68 && prim >= 1.4 && forma > 0 && minuti > 0 && bads === 0 && goods >= 4 && n >= 8 && ok) level = LV.TOP;
-  else if (p >= 0.63 && prim >= 1.2 && bads === 0 && goods >= 3 && n >= 6) level = LV.MF;
-  else if (p >= 0.54 && prim > 0.88 && bads <= 1 && goods >= 2) level = LV.F;
-  else if (p >= 0.42 && prim > 0.88 && goods >= 1) level = LV.INT;
-  if (!ok && level && LEVEL_W[level] > 3) level = LV.F; // titolarità incerta: mai sopra Forte
-  const score = clamp(Math.round(45 * p + 28 * clamp((prim - 0.85) / 0.75, 0, 1) + 5 * goods - 8 * bads), 0, 100);
-  return { level, score };
-}
-
-function playerSignals(ctx, side) {
-  const { fixtures, oppFixtures, teamId, oppId, T, O, isHomeNext, teamName, oppName, oppSquad, scope } = side;
-  const { minFair, lineup, ref, cross, injuries, zoneBase, h2h = [] } = ctx;
-  const other = scope === 'A' ? 'B' : 'A';
-  const { pool, teamMatches } = playerPool(teamId, fixtures);
-  const head = [], value = [], uncertain = [], profiles = [];
-
-  for (const pl of pool) {
-    if (pl.pos === 'G') continue;
-    const starts = pl.apps.filter(a => !a.sub).slice(0, 15);
-    const n = starts.length;
-    if (n < 5) continue;
-    let tit = titolarita(pl, teamMatches, lineup, teamId);
-    if (!tit) continue;
-    const inj = injuries?.get(pl.id);
-    if (inj?.out && !tit.official) continue;
-    if (inj && !inj.out && !tit.official) tit = { ...tit, label: 'in dubbio (' + inj.reason + ')', ok: false };
-
-    const pos = typicalPos(pl, lineup);
-    const zone = pos?.zone || pl.pos;
-    if (!zone || zone === 'G') continue;
-    const facing = directOpponents(pos, oppSquad);
-    const avgMin = Math.round(mean(starts.map(a => a.min)));
-    const projMin = clamp(mean(starts.slice(0, 5).map(a => a.min)), 30, 93);
-    const w = wts(n), wSum = w.reduce((s, x) => s + x, 0);
-    const wMin = starts.reduce((s, a, i) => s + w[i] * a.min, 0);
-    const games = starts.map(a => ({ date: a.date, opp: a.oppName, home: a.isHome, min: a.min, shots: a.shots, sot: a.sot, foulsC: a.foulsC, foulsD: a.foulsD, offsides: a.offsides, ycard: a.ycard }));
-    const prof = { id: pl.id, name: pl.name, tit, n, avgMin, team: teamName, avg: {} };
-    const venueApps = starts.filter(a => a.isHome === isHomeNext);
-    const minutiV = projMin >= 80 ? 1 : projMin < 65 ? -1 : 0;
-    const hApps = h2h.map(fx => (fx.players[teamId] || []).find(x => x.id === pl.id)).filter(x => x && x.min >= 45);
-
-    for (const [m, def] of Object.entries(PLAYER_MARKETS)) {
-      const vals = starts.map(a => a[m] || 0);
-      const rawAvg = mean(vals);
-      prof.avg[m] = r1(rawAvg);
-      if (m === 'ycard' && zone === 'F') continue;
-      const base = zoneBase[zone] || zoneBase.ALL || {};
-      const prior = base[m] ?? per90(vals.reduce((s, x) => s + x, 0), starts.reduce((s, a) => s + a.min, 0));
-      const wStat = starts.reduce((s, a, i) => s + w[i] * (a[m] || 0), 0);
-      const K = 360;
-      const rate90 = (wStat + prior / 90 * K) / (wMin + K) * 90;
-      if (rate90 < 0.08) continue;
-
-      // Casa/trasferta del giocatore (25%, solo con almeno 3 gare)
-      let vMult = 1;
-      if (venueApps.length >= 3) {
-        const all = per90(vals.reduce((s, x) => s + x, 0), starts.reduce((s, a) => s + a.min, 0));
-        const vr = per90(venueApps.reduce((s, a) => s + (a[m] || 0), 0), venueApps.reduce((s, a) => s + a.min, 0));
-        if (all > 0) vMult = clamp(1 + 0.25 * (vr / all - 1), 0.88, 1.12);
-      }
-
-      // Incrocio con l'avversario
-      let prim = 1, primKey = 'pos', primLabel = 'Posizione', primText = '', teamR = 1, mult = 1, refM = 1, refv = null, dribR = null;
-      const metricOf = { shots: 'shots', sot: 'sot', offsides: 'offsides', foulsC: 'fouls', foulsD: 'fouls', ycard: 'fouls' }[m];
-      if (m === 'shots' || m === 'sot' || m === 'offsides') {
-        const c = concededTo(oppId, oppFixtures, zone, pos?.lat ?? null, m);
-        prim = base[m] > 0 && c.min > 0 ? shrinkRatio(c.rate / base[m], c.min) : 1;
-        primText = `${oppName} concede ${fmt(c.rate)} ${def.unit}/90 ai ${ZONE_NAME[zone]}${c.side ? ' di quella fascia' : ''} (media ${fmt(base[m])})`;
-        const own = m === 'offsides' ? T.gen.made.offsides : T.gen.made[metricOf];
-        teamR = own > 0 ? cross[metricOf][scope] / own : 1;
-        mult = clamp(Math.pow(1 + 0.5 * (prim - 1), 0.7) * Math.pow(1 + 0.5 * (teamR - 1), 0.3), 0.7, 1.4);
-      } else {
-        // Falli: avversario diretto (dalle posizioni in campo) o, in mancanza, il reparto che affronta
-        const want = m === 'foulsD' ? 'fc' : 'fd';
-        const fz = FACING[zone];
-        const fb = (zoneBase[fz] || zoneBase.ALL || {})[m === 'foulsD' ? 'foulsC' : 'foulsD'];
-        if (facing.length && fb > 0) {
-          const v = mean(facing.map(o => o[want]));
-          prim = v / fb; primKey = 'duel'; primLabel = 'Duello';
-          primText = `Affronta ${facing.map(o => o.name).join(' / ')}: ${m === 'foulsD' ? 'commette' : 'subisce'} ${fmt(v)} falli/90 (media ruolo ${fmt(fb)})`;
-          if (m === 'foulsC') {
-            const d = mean(facing.map(o => o.drib)), db = (zoneBase[fz] || {}).drib;
-            if (db > 0) dribR = d / db;
-          }
-        } else {
-          const c = producedBy(oppId, oppFixtures, fz, m === 'foulsD' ? 'foulsC' : 'foulsD');
-          prim = fb > 0 && c.min > 0 ? shrinkRatio(c.rate / fb, c.min) : 1;
-          primText = `I ${ZONE_NAME[fz]} di ${oppName} ${m === 'foulsD' ? 'commettono' : 'subiscono'} ${fmt(c.rate)} falli/90 (media ${fmt(fb)})`;
-        }
-        const tt = m === 'foulsD' ? O : T, sc = m === 'foulsD' ? other : scope;
-        teamR = tt.gen.made.fouls > 0 ? cross.fouls[sc] / tt.gen.made.fouls : 1;
-        if (ref) {
-          refM = m === 'ycard' && ref.cardsAvg && ref.cardsBase ? clamp(1 + 0.5 * (ref.cardsAvg / ref.cardsBase - 1), 0.85, 1.18)
-            : ref.base ? clamp(1 + 0.5 * (ref.avg / ref.base - 1), 0.9, 1.12) : 1;
-          const g = m === 'ycard' ? ref.cardsGrade : ref.grade;
-          refv = g === 'alto' ? 1 : g === 'basso' ? -1 : 0;
-        }
-        mult = clamp((1 + 0.45 * (prim - 1)) * (1 + 0.3 * (teamR - 1)) * refM, 0.65, 1.5);
-      }
-      const lam = rate90 * projMin / 90 * vMult * mult;
-      const phiI = dispersion(vals);
-      const phi = clamp(((phiI ?? PHI_P[m]) * n + PHI_P[m] * 10) / (n + 10), 1, 2.2);
-
-      const ladder = [];
-      for (const k of def.ks) {
-        const pm = nbAtLeast(lam, phi, k);
-        const hW = vals.reduce((s, v, i) => s + w[i] * (v >= k), 0) / wSum;
-        const p = calib((hW * wSum + 6 * pm) / (wSum + 6), k);
-        const hit = l => l.filter(v => v >= k).length;
-        const win = { h5: hit(vals.slice(0, 5)), n5: Math.min(5, n), h10: hit(vals.slice(0, 10)), n10: Math.min(10, n), h15: hit(vals), n15: n };
-        const f5 = win.h5 / win.n5, f10 = win.h10 / win.n10, f15 = win.h15 / win.n15;
-        const forma = Math.min(f5, f10, f15) >= 0.6 ? 1 : (f5 < f15 - 0.25 || f5 < 0.4) ? -1 : 0;
-        const vh = venueApps.filter(a => (a[m] || 0) >= k).length;
-        const hh = h2hOf(hApps.map(x => x[m] || 0), v => v >= k);
-        const factors = [fac(primKey, primLabel, prim >= 1.15 ? 1 : prim <= 0.88 ? -1 : 0)];
-        factors.push(fac('team', 'Squadra', teamR >= 1.06 ? 1 : teamR <= 0.94 ? -1 : 0));
-        if (refv != null) factors.push(fac('ref', 'Arbitro', refv));
-        factors.push(fac('form', 'Forma 5/10/15', forma));
-        factors.push(fac('min', 'Minuti', minutiV));
-        if (venueApps.length >= 3) factors.push(fac('venue', isHomeNext ? 'Casa' : 'Trasferta', vMult >= 1.05 ? 1 : vMult <= 0.95 ? -1 : 0));
-        if (dribR != null) factors.push(fac('drib', 'Dribbling avv.', dribR >= 1.3 ? 1 : dribR <= 0.75 ? -1 : 0));
-        if (hh) factors.push(fac('h2h', 'Precedenti', hh.v));
-        const goods = factors.filter(f => f.v > 0 && f.key !== 'h2h').length + (hh?.v > 0 ? 0.5 : 0);
-        const bads = factors.filter(f => f.v < 0).length;
-        const ev = playerLevel({ p, prim, forma, minuti: minutiV, goods, bads, n, ok: tit.ok, ycard: m === 'ycard' });
-        if (!ev.level) continue;
-        ladder.push({
-          type: 'player', player: { id: pl.id, name: pl.name, photo: pl.photo, pos: zone }, team: teamName,
-          market: def.label, mkey: m, k, line: `${k}+`, hits: win.h15, n, r: f15, win, h5: win.h5, n5: win.n5,
-          venue: { hits: vh, n: venueApps.length, label: isHomeNext ? 'in casa' : 'in trasferta' },
-          avg: r1(rawAvg), avgMin, projMin: Math.round(projMin), lam: r2(lam), phi: r2(phi), rate90: r2(rate90),
-          prim: r2(prim), primText, teamR: r2(teamR), p, fair: fairOf(p), target: targetOf(p), odds: fairOf(p),
-          level: ev.level, score: ev.score, factors, tit, h2h: hh, prio: def.prio,
-          series: vals.slice(0, 10).reverse(), games,
-        });
-      }
-      if (!ladder.length) continue;
-      const lad = ladder.map(x => ({ k: x.k, line: x.line, p: x.p, fair: x.fair, level: x.level }));
-      for (const x of ladder) { x.ladder = lad; x.text = explain(x); }
-      const pool2 = ladder.filter(l => l.fair >= minFair);
-      const best = [...pool2].sort((a, b) => LEVEL_W[b.level] - LEVEL_W[a.level] || b.fair - a.fair)[0];
-      const val = ladder.filter(l => l !== best && (!best || l.k > best.k) && l.fair >= 1.6 && l.fair <= 4 &&
-        (LEVEL_W[l.level] >= 3 || (l.level === LV.INT && l.prim >= 1.1) || m === 'ycard'))
-        .sort((a, b) => LEVEL_W[b.level] - LEVEL_W[a.level] || b.fair - a.fair)[0];
-      if (tit.ok) {
-        if (best && m !== 'ycard') head.push(best);
-        if (val) value.push({ ...val, kind: 'valore' });
-      } else if (best && LEVEL_W[best.level] >= 3) uncertain.push(best);
-    }
-    profiles.push(prof);
-  }
-  return { head, value, uncertain, profiles };
-}
-
-function explain(s) {
-  const w = s.win;
-  return `Ultime 5: ${w.h5}/${w.n5} · 10: ${w.h10}/${w.n10} · 15: ${w.h15}/${w.n15}. ` +
-    `${fmt(s.rate90)} ${PLAYER_MARKETS[s.mkey].unit}/90 → attesi ≈${fmt(s.lam)} in ${s.projMin}'. ${s.primText}.` +
-    ` Probabilità stimata ${pct(s.p)}.${h2hText(s.h2h)}`;
-}
-
-// ---------- Duelli sui falli (dalle posizioni in campo) ----------
-function realDuels(sqA, sqB, nameA, nameB, zoneBase) {
-  const fdB = zoneBase.F?.foulsD || zoneBase.ALL?.foulsD || 1, fcB = zoneBase.D?.foulsC || zoneBase.ALL?.foulsC || 1;
-  const pick = (atkSq, defSq, aTeam, dTeam) => {
-    const out = [];
-    for (const a of atkSq.filter(p => p.ok && p.fd >= 1.3)) {
-      for (const d of directOpponents(a.pos, defSq)) {
-        if (d.fc >= 1.0) out.push({ a: { name: a.name, fd: r1(a.fd), drib: r1(a.drib) }, d: { name: d.name, fc: r1(d.fc) }, aTeam, dTeam, score: (a.fd / fdB) * (d.fc / fcB) });
-      }
-    }
-    return out.sort((x, y) => y.score - x.score).slice(0, 3);
-  };
-  if (!sqA.length || !sqB.length) return [];
-  return [...pick(sqA, sqB, nameA, nameB), ...pick(sqB, sqA, nameB, nameA)].sort((x, y) => y.score - x.score);
-}
-
-// ---------- Doppie: principale (equilibrio) e ambiziosa (quota più alta), mai forzate ----------
-function combos(signals) {
-  const c = signals.filter(s => LEVEL_W[s.level] >= 3).sort((a, b) => b.score - a.score).slice(0, 12);
-  const pairs = [];
-  for (let i = 0; i < c.length; i++) for (let j = i + 1; j < c.length; j++) {
-    const a = c[i], b = c[j];
-    if (a.type === 'player' && b.type === 'player' && a.player.id === b.player.id) continue;
-    if (a.type === 'team' && b.type === 'team' && a.metric === b.metric) continue;
-    if (a.mkey && a.mkey === b.mkey && a.team === b.team) continue; // stesso flusso di gioco
-    const notes = [];
-    let corr = 0;
-    if (a.team && a.team === b.team) { notes.push('stessa squadra: dipendono in parte dallo stesso scenario'); corr = 0.04; }
-    const fouls = s => s.mkey === 'foulsC' || s.mkey === 'foulsD' || s.metric === 'fouls';
-    if (fouls(a) && fouls(b)) { notes.push('entrambe sui falli: stesso arbitro e stessa intensità'); corr += 0.03; }
-    const p = Math.max(0.01, a.p * b.p - corr);
-    pairs.push({ a, b, p, fair: r2(1 / p), q: Math.sqrt(a.score * b.score), notes });
-  }
-  const main = pairs.filter(x => LEVEL_W[x.a.level] >= 4 || LEVEL_W[x.b.level] >= 4).sort((x, y) => y.q * y.p - x.q * x.p)[0];
-  const amb = pairs.filter(x => x !== main && x.fair >= 2.2 && x.p >= 0.33).sort((x, y) => y.q * y.fair * y.p - x.q * x.fair * x.p)[0];
-  return [main && { ...main, kind: 'Doppia principale' }, amb && { ...amb, kind: 'Alternativa ambiziosa' }].filter(Boolean);
-}
-export const sigKey = s => s.type === 'player' ? `${s.player.id}-${s.mkey}-${s.k}` : `${s.label}-${s.line}`;
 
 // ---------- Analisi completa ----------
-export function analyzeMatch({ fixture, homeFixtures, awayFixtures, minFair = 1.3, lineup = null, ref = null, injuries = null, h2h = [] }) {
+export function analyzeMatch(input) {
+  const { fixture, homeFixtures = [], awayFixtures = [], minFair = 1.3, lineup = null, ref = null, injuries = null, h2h = [], odds = null,
+    eloRows = null, calib = null, userOdds = null, homeSeason = null, awaySeason = null, coach = null, now = Date.now() } = input;
+  const params = mergeParams(input.params);
   const hId = fixture.teams.home.id, aId = fixture.teams.away.id;
   const names = { A: fixture.teams.home.name, B: fixture.teams.away.name };
-  const A = summarize(teamRecords(hId, homeFixtures));
-  const B = summarize(teamRecords(aId, awayFixtures));
+  const fxA = homeFixtures.slice(0, 20), fxB = awayFixtures.slice(0, 20);
+  const allFx = [...new Map([...fxA, ...fxB, ...h2h].map(f => [f.id, f])).values()];
+  const warnings = [], info = [];
 
-  const cross = {};
-  for (const m of Object.keys(TEAM_METRICS)) cross[m] = { A: r1(crossIdx(A, B, m, true)), B: r1(crossIdx(B, A, m, false)) };
+  // ----- forza delle squadre -----
+  const share = list => { let a = 0, b = 0; list.forEach((fx, i) => { const isH = fx.home.id === (list === fxA ? hId : aId); const own = fx.teams?.[isH ? fx.home.id : fx.away.id], op = fx.teams?.[isH ? fx.away.id : fx.home.id]; if (own?.shots != null && op?.shots != null) { const w = Math.pow(0.92, i); a += w * own.shots; b += w * op.shots; } }); return a + b ? a / (a + b) : null; };
+  const ratings = makeRatings({ eloRows, fixtures: allFx, A: { id: hId, name: names.A }, B: { id: aId, name: names.B }, odds, shotShare: { [hId]: share(fxA), [aId]: share(fxB) } });
+  ratings.A.id = hId; ratings.B.id = aId;
+  const coachA = coach?.A ? new Date(coach.A) : null, coachB = coach?.B ? new Date(coach.B) : null;
+  const sA = teamSample(hId, fxA, ratings, params, coachA), sB = teamSample(aId, fxB, ratings, params, coachB);
+  const ctx = { A: { id: hId }, B: { id: aId }, sA, sB, ratings, params, userOdds, calib, odds, minFair, ref, injuries, lineup, h2h, date: fixture.fixture?.date };
 
-  const allFx = [...new Map([...homeFixtures, ...awayFixtures, ...h2h].map(f => [f.id, f])).values()];
-  const zoneBase = zoneBaselines(allFx);
-  // Norma di riferimento per squadra e partita (tutte le squadre presenti nei dati, avversari compresi)
-  const leagueBase = {};
-  for (const m of Object.keys(TEAM_METRICS)) {
-    const v = allFx.flatMap(f => Object.values(f.teams || {}).map(t => t[m]).filter(x => x != null));
-    leagueBase[m] = v.length >= 10 ? mean(v) : null;
+  // ----- modelli di squadra -----
+  const team = {};
+  team.shots = teamMetricModel('shots', ctx);
+  ctx.shotsModel = team.shots;
+  for (const m of METRICS) if (m !== 'shots') team[m] = teamMetricModel(m, ctx);
+  // mercato: media del bookmaker per le linee disponibili (corner, cartellini, tiri in porta…)
+  for (const m of METRICS) {
+    const tm = team[m];
+    if (!tm) continue;
+    for (const sc of ['A', 'B', 'T']) {
+      const pr = odds?.ou?.[m]?.[sc];
+      if (!pr) continue;
+      const mk = marketMean(pr, tm[sc].phi);
+      if (mk) { tm[sc] = blendMarket(tm[sc], mk.mu, params.marketW); tm[sc].mkt = mk; }
+    }
+    if (!odds?.ou?.[m]?.T && (tm.A.muMkt || tm.B.muMkt)) tm.T = { ...totalOf(tm.A, tm.B), muModel: tm.A.muModel + tm.B.muModel };
   }
-  const sqA = squad(hId, homeFixtures, lineup), sqB = squad(aId, awayFixtures, lineup);
-  const refOk = ref && ref.status === 'ok' ? ref : null;
-  const ctx = { A, B, names, minFair, lineup, ref: refOk, cross, injuries, zoneBase, leagueBase, h2h, ids: { A: hId, B: aId } };
-  const pA = playerSignals(ctx, { fixtures: homeFixtures, oppFixtures: awayFixtures, teamId: hId, oppId: aId, T: A, O: B, isHomeNext: true, teamName: names.A, oppName: names.B, scope: 'A', oppSquad: sqB });
-  const pB = playerSignals(ctx, { fixtures: awayFixtures, oppFixtures: homeFixtures, teamId: aId, oppId: hId, T: B, O: A, isHomeNext: false, teamName: names.B, oppName: names.A, scope: 'B', oppSquad: sqA });
-  const tm = teamMarkets(ctx);
+  // medie grezze pesate (per il contesto dei giocatori e per le tabelle)
+  const wAvg = (smp, key, side = 'own') => { let s = 0, w = 0; for (const r of smp) { const v = r[side]?.[key]; if (v != null) { s += r.w * v; w += r.w; } } return w ? s / w : null; };
+  const teamAvg = { A: {}, B: {}, Ac: {}, Bc: {} };
+  for (const m of METRICS) { teamAvg.A[m] = wAvg(sA, m); teamAvg.B[m] = wAvg(sB, m); teamAvg.Ac[m] = wAvg(sA, m, 'opp'); teamAvg.Bc[m] = wAvg(sB, m, 'opp'); }
 
-  // TOP deve essere raro: al massimo 2 per partita, gli altri scendono a Molto forte
-  const allHead = [...pA.head, ...pB.head, ...tm.head];
-  allHead.filter(s => s.level === LV.TOP).sort((a, b) => b.score - a.score).slice(2).forEach(s => { s.level = LV.MF; });
+  // ----- qualità dei dati -----
+  const ratingQ = ratings.gapSrc?.includes('quote') ? 1 : ratings.gapSrc === 'ClubElo' ? 0.9 : ratings.gapSrc === 'stima' ? 0.6 : 0.35;
+  if (sA.length < 8) warnings.push(`${names.A}: solo ${sA.length} partite con statistiche complete.`);
+  if (sB.length < 8) warnings.push(`${names.B}: solo ${sB.length} partite con statistiche complete.`);
+  if (ratings.gap == null) warnings.push('Livello delle due squadre non misurabile (niente quote 1X2, squadre non presenti su ClubElo): i numeri non sono corretti per la forza dell\'avversario. Affidabilità ridotta.');
+  else {
+    const fav = ratings.gap >= 0 ? names.A : names.B;
+    info.push(`Forza (${ratings.gapSrc}): ${fav} più forte di ${Math.round(Math.abs(ratings.gap))} punti Elo a campo neutro${ratings.A.R ? ` · ${names.A} ${Math.round(ratings.A.R)}` : ''}${ratings.B.R ? ` · ${names.B} ${Math.round(ratings.B.R)}` : ''}.`);
+    if (ratings.gapMkt != null && ratings.gapElo != null && Math.abs(ratings.gapMkt - ratings.gapElo) > 150) warnings.push(`Il mercato vede le squadre diversamente da ClubElo (${Math.round(ratings.gapMkt)} contro ${Math.round(ratings.gapElo)} punti): possibili assenze, turnover o motivazioni. Uso soprattutto le quote.`);
+  }
+  const dA = ratings.dom[hId], dB = ratings.dom[aId];
+  const isCup = !LEAGUE_LEVEL[fixture.league?.id] && !(dA && dA.id === fixture.league?.id) && !UEFA.has(fixture.league?.id);
+  if (dA && dB && dA.id !== dB.id && dA.level && dB.level && Math.abs(dA.level - dB.level) >= 80) warnings.push(`Squadre di campionati di livello diverso${isCup ? ' (partita di coppa)' : ''}: i dati di ciascuna sono raccolti contro avversari di altro livello e sono stati riportati alla forza dell'avversario di oggi.${isCup ? ' In coppa la favorita può fare turnover: controlla le formazioni.' : ''}`);
+  if (coachA && sA.some(r => new Date(r.date) < coachA)) info.push(`${names.A}: cambio di allenatore il ${coachA.toLocaleDateString('it-IT')} → partite precedenti pesate la metà.`);
+  if (coachB && sB.some(r => new Date(r.date) < coachB)) info.push(`${names.B}: cambio di allenatore il ${coachB.toLocaleDateString('it-IT')} → partite precedenti pesate la metà.`);
+  const aetN = [...sA, ...sB].filter(r => r.fx.aet).length;
+  if (aetN) info.push(`${aetN} partite del campione sono finite ai supplementari: le loro statistiche includono i 30' extra.`);
 
-  const sortSig = (x, y) => LEVEL_W[y.level] - LEVEL_W[x.level] || y.score - x.score || (y.prio || 0) - (x.prio || 0);
-  const players = [...pA.head, ...pB.head].sort(sortSig);
-  const value = [...pA.value, ...pB.value, ...tm.value].sort((x, y) => LEVEL_W[y.level] - LEVEL_W[x.level] || y.fair * y.p - x.fair * x.p);
-  const uncertain = [...pA.uncertain, ...pB.uncertain].sort(sortSig);
-  const team = tm.head.sort(sortSig);
-  const elite = [...players, ...team].filter(s => LEVEL_W[s.level] >= 4).sort(sortSig);
+  // ----- giocatori -----
+  const zoneBase = zoneBaselines(allFx);
+  const sqA = squad(hId, fxA, lineup), sqB = squad(aId, fxB, lineup);
+  const pctx = { lineup, ref: ref && ref.status === 'ok' ? ref : null, injuries, zoneBase, h2h };
+  const mA = {}, mB = {};
+  for (const m of METRICS) { if (team[m]) { mA[m] = team[m].A; mB[m] = team[m].B; } }
+  const plA = projectPlayers(pctx, { fixtures: fxA, oppFixtures: fxB, teamId: hId, oppId: aId, isHomeNext: true, teamName: names.A, oppName: names.B, oppSquad: sqB, teamModel: mA, oppTeamModel: mB, teamAvg: teamAvg.A, oppAvg: teamAvg.B });
+  const plB = projectPlayers(pctx, { fixtures: fxB, oppFixtures: fxA, teamId: aId, oppId: hId, isHomeNext: false, teamName: names.B, oppName: names.A, oppSquad: sqA, teamModel: mB, oppTeamModel: mA, teamAvg: teamAvg.B, oppAvg: teamAvg.A });
 
-  const warnings = [];
-  if (A.recs.length < 8) warnings.push(`${names.A}: solo ${A.recs.length} partite con statistiche disponibili.`);
-  if (B.recs.length < 8) warnings.push(`${names.B}: solo ${B.recs.length} partite con statistiche disponibili.`);
-  if (injuries?.size) {
-    const out = [...injuries.values()].filter(i => i.out).map(i => i.name), dub = [...injuries.values()].filter(i => !i.out).map(i => i.name);
-    if (out.length) warnings.push(`Indisponibili (esclusi dai segnali): ${out.join(', ')}.`);
-    if (dub.length) warnings.push(`In dubbio (spostati tra gli incerti): ${dub.join(', ')}.`);
-  } else if (injuries) warnings.push('Nessun indisponibile segnalato da API-Football: controlla comunque le notizie.');
+  // ----- selezioni -----
+  const sels = [];
+  const valueSels = [];
+  const scopeName = sc => (sc === 'T' ? 'totali partita' : names[sc]);
+
+  // === statistiche di squadra ===
+  const now0 = ctx.date ? Date.parse(ctx.date) : now;
+  for (const m of METRICS) {
+    const tm = team[m];
+    if (!tm) continue;
+    const D = params.D[m];
+    for (const sc of ['A', 'B', 'T']) {
+      const side = tm[sc];
+      if (!(side?.mu > 0)) continue;
+      // campioni "riportati a oggi": ogni partita passata come se fosse giocata contro l'avversario di oggi
+      const adjOf = (smp, which, gNow, styleK) => smp.map(r => {
+        const v = which === 'made' ? r.own[m] : r.opp[m];
+        if (v == null) return null;
+        const d = which === 'made' ? r.delta : r.delta == null ? null : -r.delta;
+        return v / gOf(d, D) * gNow * styleK;
+      }).filter(v => v != null);
+      let adjOwn, adjOpp, rawOwn, rawOpp, ownName, oppName;
+      if (sc === 'T') {
+        const tot = smp => smp.map(r => (r.own[m] != null && r.opp[m] != null ? r.own[m] + r.opp[m] : null)).filter(v => v != null);
+        rawOwn = tot(sA); rawOpp = tot(sB);
+        const k = side.muModel / Math.max(0.1, (meanOf(rawOwn) + meanOf(rawOpp)) / 2);
+        adjOwn = rawOwn.map(v => v * k); adjOpp = rawOpp.map(v => v * k);
+        ownName = `partite ${names.A}`; oppName = `partite ${names.B}`;
+      } else {
+        const own = sc === 'A' ? sA : sB, opp = sc === 'A' ? sB : sA, s0 = tm[sc];
+        rawOwn = own.map(r => r.own[m]).filter(v => v != null); rawOpp = opp.map(r => r.opp[m]).filter(v => v != null);
+        adjOwn = adjOf(own, 'made', s0.g, s0.d.est / tm.base); adjOpp = adjOf(opp, 'conc', s0.g, s0.a.est / tm.base);
+        ownName = names[sc]; oppName = `concessi da ${names[sc === 'A' ? 'B' : 'A']}`;
+      }
+      const hv = h2h.filter(fx => (now0 - Date.parse(fx.date)) / 3.156e10 <= 4).map(fx => {
+        const a = fx.teams?.[hId]?.[m], b = fx.teams?.[aId]?.[m];
+        if (a == null || b == null) return null;
+        return sc === 'A' ? a : sc === 'B' ? b : a + b;
+      }).filter(v => v != null);
+      const strongSide = sc === 'T' ? null : (sc === 'A' ? tm.A.delta : tm.B.delta);
+      const lines = { over: [], under: [] };
+      for (const dir of ['over', 'under']) {
+        const lo = Math.max(dir === 'over' ? 1 : 0, Math.floor(side.mu * 0.45)), hi = Math.ceil(side.mu * 1.7) + 1;
+        for (let k = lo; k <= hi; k++) {
+          const lp = lineProb(side, dir, k);
+          const fam = 'team:' + m;
+          const p = calibrate(lp.p, fam, calib), pLow = calibrate(lp.pLow, fam, calib), pHigh = calibrate(lp.pHigh, fam, calib);
+          if (p < 0.2 || p > 0.985) continue;
+          const test = dir === 'over' ? v => v > k - 0.5 : v => v < k + 0.5;
+          const share = l => (l.length ? l.filter(test).length / l.length : null);
+          const cons = [], pros = [];
+          const sAdj = share(adjOwn), sAdjO = share(adjOpp), sRaw = share(rawOwn.slice(0, 10));
+          const lineTxt = dir === 'over' ? `Over ${fmt(k - 0.5)}` : `Under ${fmt(k + 0.5)}`;
+          if (sAdj != null && sAdj < 0.45) cons.push({ sev: sAdj < 0.35 ? 'major' : 'minor', text: `${ownName}: riportate alla forza di oggi, solo ${Math.round(sAdj * 100)}% delle partite rispettano ${lineTxt}` });
+          else if (sAdj >= 0.7) pros.push(`${ownName}: ${Math.round(sAdj * 100)}% delle partite (riportate al livello di oggi) rispettano la linea`);
+          if (sAdjO != null && sAdjO < 0.4) cons.push({ sev: 'minor', text: `${oppName}: solo ${Math.round(sAdjO * 100)}% dei casi va nella stessa direzione` });
+          else if (sAdjO >= 0.7) pros.push(`${oppName}: ${Math.round(sAdjO * 100)}% dei casi va nella stessa direzione`);
+          if (sRaw != null && sRaw < 0.4 && (sAdj ?? 0) >= 0.45) cons.push({ sev: 'minor', text: `nei dati grezzi (ultime 10) solo ${Math.round(sRaw * 100)}%: la differenza nasce dalla correzione per il livello dell'avversario, verificala` });
+          if (hv.length >= 2) {
+            const hh = hv.filter(test).length, hm = meanOf(hv);
+            const margin = dir === 'over' ? (k - 0.5 - hm) / (k - 0.5) : (hm - (k + 0.5)) / (k + 0.5);
+            if (hh === 0 && margin >= 0.2) cons.push({ sev: 'major', text: `precedenti diretti tutti contrari (${hv.join(' · ')}), con margine ampio` });
+            else if (hh / hv.length < 0.5) cons.push({ sev: 'minor', text: `precedenti diretti contrari: ${hh}/${hv.length} (${hv.join(' · ')})` });
+            else if (hh === hv.length) pros.push(`precedenti diretti favorevoli: ${hh}/${hv.length} (${hv.join(' · ')})`);
+          }
+          if (side.muMkt) {
+            const ratio = side.muModel / side.muMkt;
+            const lr = Math.abs(Math.log(ratio));
+            if (lr > Math.log(1.28)) cons.push({ sev: 'major', text: `il modello (${fmt(side.muModel)}) si discosta del ${Math.round(Math.abs(ratio - 1) * 100)}% dalla media del bookmaker (${fmt(side.muMkt)}): manca probabilmente un'informazione (assenze, turnover)` });
+            else if (lr > Math.log(1.12)) cons.push({ sev: 'minor', text: `modello ${fmt(side.muModel)} contro mercato ${fmt(side.muMkt)}` });
+            else pros.push(`modello in linea con il bookmaker (${fmt(side.muModel)} contro ${fmt(side.muMkt)})`);
+          }
+          if (strongSide != null && VOLUME.has(m)) {
+            if (dir === 'under' && strongSide >= 200) cons.push({ sev: 'minor', text: `${names[sc]} è nettamente più forte (+${Math.round(strongSide)} Elo con il campo): la partita può svilupparsi a senso unico, attenzione agli Under` });
+            if (dir === 'over' && strongSide <= -200) cons.push({ sev: 'minor', text: `${names[sc]} è nettamente più debole (${Math.round(strongSide)} Elo): rischio di subire la partita` });
+            if (dir === 'over' && strongSide >= 200) pros.push(`${names[sc]} nettamente più forte: probabile dominio territoriale`);
+          }
+          if (sc !== 'T') {
+            const s0 = tm[sc];
+            const venR = s0.a.venue / s0.a.general;
+            const muV = s0.mu * venR;
+            if (s0.a.nv >= 4 && (dir === 'over' ? muV < k - 0.5 : muV > k + 0.5) && (dir === 'over' ? s0.mu > k - 0.5 : s0.mu < k + 0.5)) cons.push({ sev: 'minor', text: `il rendimento ${sc === 'A' ? 'in casa' : 'in trasferta'} (${fmt(muV)}) va nella direzione opposta` });
+            const own = sc === 'A' ? adjOwn : adjOwn;
+            const m5 = meanOf(own.slice(0, 5)), mAll = meanOf(own);
+            if (own.length >= 10 && dir === 'over' && m5 < mAll * 0.8) cons.push({ sev: 'minor', text: `calo nelle ultime 5 (${fmt(m5)} contro ${fmt(mAll)})` });
+            if (own.length >= 10 && dir === 'under' && m5 > mAll * 1.2) cons.push({ sev: 'minor', text: `crescita nelle ultime 5 (${fmt(m5)} contro ${fmt(mAll)})` });
+          }
+          if ((m === 'fouls' || m === 'cards') && ref?.status === 'ok') {
+            const g = m === 'cards' ? ref.cardsGrade : ref.grade;
+            if (g === 'alto') (dir === 'over' ? pros : cons).push(dir === 'over' ? `arbitro sopra la media (${m === 'cards' ? 'cartellini' : 'falli'})` : { sev: 'minor', text: 'arbitro che fischia sopra la media' });
+            if (g === 'basso') (dir === 'under' ? pros : cons).push(dir === 'under' ? 'arbitro sotto la media' : { sev: 'minor', text: 'arbitro che fischia sotto la media' });
+          }
+          const sd = Math.sqrt(side.mu * side.phiPred);
+          const z = dir === 'over' ? (side.mu - (k - 0.5)) / sd : ((k + 0.5) - side.mu) / sd;
+          if (Math.abs(z) < 0.25) cons.push({ sev: 'minor', text: `linea vicinissima all'atteso (${fmt(side.mu)}): esito molto incerto` });
+          if (sA.length < 8 || sB.length < 8) cons.push({ sev: 'minor', text: 'campione ridotto' });
+          if (ratings.gap == null) cons.push({ sev: 'minor', text: 'livello delle squadre non misurato' });
+          // a precedenti tutti contrari serve una spiegazione: ricalcolo con i precedenti dentro la probabilità
+          let pF = p, pLowF = pLow;
+          if (hv.length >= 2) {
+            const hh = hv.filter(test).length;
+            pF = (p * 12 + hh) / (12 + hv.length); pLowF = Math.min(pLow, pF);
+          }
+          const odd = ouOdds(odds?.ou?.[m]?.[sc], dir, k);
+          const sel = finalize({
+            type: 'team', group: 'team', family: 'team:' + m, metric: m, scope: sc, dir, k, prio: PRIO[m],
+            label: `${TEAM_METRICS[m]} ${scopeName(sc)}`, line: lineTxt, team: sc === 'T' ? null : names[sc],
+            p: pF, pLow: pLowF, pHigh, pModel: lp.p, expected: r1(side.mu), muModel: r1(side.muModel), muMkt: side.muMkt ? r1(side.muMkt) : null,
+            median: nbMedian(side.mu, side.phiPred), cv: side.cv, base: r1(sc === 'T' ? tm.base * 2 : tm.base), apiOdds: odd?.odds, apiOther: odd?.other,
+            relBase: clamp(0.35 * Math.min(1, (sA.length + sB.length) / 30) + 0.25 * ratingQ + 0.15 * Math.min(1, Math.min(rawOwn.length, rawOpp.length) / 12) + 0.25 * (side.muMkt ? 1 : 0.85), 0, 1),
+            cons, pros, h2h: hv, fo: { h: adjOwn.filter(test).length, n: adjOwn.length, name: ownName }, fp: { h: adjOpp.filter(test).length, n: adjOpp.length, name: oppName },
+            raw: { h: rawOwn.slice(0, 10).filter(test).length, n: Math.min(10, rawOwn.length) },
+            series: rawOwn.slice(0, 10).reverse(), thr: dir === 'over' ? k - 0.5 : k + 0.5,
+            spec: { type: 'team', metric: m, scope: sc, dir, k },
+          }, ctx);
+          sel.text = `Atteso ${fmt(side.mu)} ${TEAM_METRICS[m].toLowerCase()}${side.muMkt ? ` (modello ${fmt(side.muModel)}, bookmaker ${fmt(side.muMkt)})` : ''} · tra squadre pari livello ${fmt(sc === 'T' ? tm.base * 2 : tm.base)}. Probabilità ${pct(sel.p)} (intervallo ${pct(sel.pLow)}–${pct(sel.pHigh)}).`;
+          lines[dir].push(sel);
+        }
+      }
+      for (const dir of ['over', 'under']) for (const l of lines[dir]) l.ladder = lines[dir].map(x => ({ k: x.k, line: x.line, p: x.p, fair: x.fair, level: x.level, ev: x.ev }));
+      const bo = pickLine(lines.over, minFair), bu = pickLine(lines.under, minFair);
+      const head = [bo, bu].filter(Boolean).sort(better)[0];
+      if (head) { sels.push(head); const v = pickValue(lines[head.dir], head); if (v) valueSels.push({ ...v, kind: 'valore' }); }
+      // Selezioni che "sembrano sicure" (frequenza grezza alta) ma che il motore scarta: le mostro con il motivo
+      for (const dir of ['over', 'under']) for (const l of lines[dir]) if (l.level === FB.NO && l.raw.n >= 6 && l.raw.h / l.raw.n >= 0.7 && l.fair >= 1.15) l.trap = true;
+      const traps = [...lines.over, ...lines.under].filter(l => l.trap).sort((a, b) => b.raw.h / b.raw.n - a.raw.h / a.raw.n);
+      if (traps[0]) sels.push({ ...traps[0], hidden: true });
+    }
+  }
+
+  // === giocatori ===
+  const playerSels = (profiles, scope) => {
+    for (const pr of profiles) for (const [mk, def] of Object.entries(PLAYER_MARKETS)) {
+      const mm = pr.markets[mk];
+      if (!mm) continue;
+      const lines = [];
+      for (const k of def.ks) {
+        const lp = playerLineProb(pr, mm, k);
+        const fam = 'player:' + mk;
+        const p = calibrate(lp.p, fam, calib), pLow = calibrate(lp.pLow, fam, calib), pHigh = calibrate(lp.pHigh, fam, calib);
+        if (p < 0.25 || p > 0.985) continue;
+        const vals = mm.vals;
+        const win = { h5: vals.slice(0, 5).filter(v => v >= k).length, n5: Math.min(5, vals.length), h10: vals.slice(0, 10).filter(v => v >= k).length, n10: Math.min(10, vals.length), h15: vals.filter(v => v >= k).length, n15: vals.length };
+        const cons = [], pros = [];
+        if (!pr.tit.official) {
+          if (pr.tit.pStart < 0.6) cons.push({ sev: 'major', text: `titolarità incerta (${pct(pr.tit.pStart)})` });
+          else if (pr.tit.pStart < 0.8) cons.push({ sev: 'minor', text: `titolarità non sicura (${pct(pr.tit.pStart)}): aggiorna con le ufficiali` });
+        } else pros.push('titolare ufficiale');
+        if (/dubbio/.test(pr.tit.label)) cons.push({ sev: 'major', text: pr.tit.label });
+        const r10 = win.n10 ? win.h10 / win.n10 : null;
+        if (r10 != null && p >= 0.6 && r10 <= 0.25) cons.push({ sev: 'major', text: `nelle ultime ${win.n10} da titolare ha raggiunto ${k}+ solo ${win.h10} volte` });
+        else if (r10 != null && p >= 0.6 && r10 <= 0.4) cons.push({ sev: 'minor', text: `frequenza reale più bassa della stima: ${win.h10}/${win.n10} nelle ultime ${win.n10}` });
+        else if (r10 >= 0.7) pros.push(`${win.h10}/${win.n10} nelle ultime ${win.n10} da titolare`);
+        const rate5 = vals.slice(0, 5).reduce((s, v) => s + v, 0) / Math.max(1, pr.starts.slice(0, 5).reduce((s, a) => s + a.min, 0)) * 90;
+        if (vals.length >= 8 && rate5 < mm.rate90 * 0.65) cons.push({ sev: 'minor', text: `calo nelle ultime 5 (${fmt(rate5)}/90 contro ${fmt(mm.rate90)}/90)` });
+        if (mm.prim <= 0.85) cons.push({ sev: 'minor', text: `incrocio sfavorevole (×${fmt(mm.prim)}): ${mm.primText}` });
+        else if (mm.prim >= 1.15) pros.push(`incrocio favorevole (×${fmt(mm.prim)}): ${mm.primText}`);
+        if (mm.teamR >= 1.12) pros.push(`la squadra dovrebbe produrre più del solito in questa partita (×${fmt(mm.teamR)})`);
+        else if (mm.teamR <= 0.85) cons.push({ sev: 'minor', text: `la squadra dovrebbe produrre meno del solito (×${fmt(mm.teamR)})` });
+        if (pr.avgMin < 65) cons.push({ sev: 'minor', text: `minuti medi bassi (${pr.avgMin}')` });
+        if (mm.venueN >= 3 && p >= 0.6 && mm.venueHits(k) / mm.venueN <= 0.35) cons.push({ sev: 'minor', text: `${mm.venueHits(k)}/${mm.venueN} ${scope === 'A' ? 'in casa' : 'in trasferta'}` });
+        if (pr.n < 6) cons.push({ sev: 'minor', text: `solo ${pr.n} partite da titolare nel campione` });
+        if (isCup && !pr.tit.official) cons.push({ sev: 'minor', text: 'partita di coppa: turnover possibile' });
+        if (mm.hVals.length >= 2) {
+          const hh = mm.hVals.filter(v => v >= k).length;
+          if (hh === mm.hVals.length) pros.push(`precedenti contro ${pr.team === names.A ? names.B : names.A}: ${hh}/${mm.hVals.length}`);
+          else if (hh === 0) cons.push({ sev: 'minor', text: `precedenti contro questo avversario: 0/${mm.hVals.length}` });
+        }
+        if (mm.refv != null && (mk === 'foulsC' || mk === 'foulsD')) { if (mm.refv > 0) pros.push('arbitro che fischia sopra la media'); else if (mm.refv < 0) cons.push({ sev: 'minor', text: 'arbitro che fischia sotto la media' }); }
+        const sel = finalize({
+          type: 'player', group: 'player', family: 'player:' + mk, mkey: mk, k, side: scope, prio: mk === 'shots' ? PRIO.pshots : mk === 'sot' ? PRIO.sot : mk === 'offsides' ? PRIO.offsides : PRIO.fouls,
+          player: { id: pr.id, name: pr.name, photo: pr.photo, pos: pr.zone }, team: pr.team, market: def.label, line: `${k}+`,
+          p, pLow, pHigh, pModel: lp.p, pPlay: lp.pPlay, lam: r1(mm.lam), rate90: mm.rate90, prim: mm.prim, primText: mm.primText, primLabel: mm.primLabel, teamR: mm.teamR,
+          avg: r1(mm.rawAvg), avgMin: pr.avgMin, projMin: Math.round(pr.projMin), tit: pr.tit, win, games: pr.games, series: vals.slice(0, 10).reverse(), thr: k,
+          relBase: clamp(0.3 * Math.min(1, pr.n / 12) + 0.25 * (pr.tit.official ? 1 : pr.tit.pStart) + 0.2 * ratingQ + 0.15 * (pr.facing.length || mk === 'shots' || mk === 'sot' || mk === 'offsides' ? 1 : 0.6) + 0.1 * Math.min(1, pr.starts.reduce((s, a) => s + a.min, 0) / 1000), 0, 1),
+          cons, pros, spec: { type: 'player', pid: pr.id, mkey: mk, k },
+        }, ctx);
+        sel.text = `${fmt(mm.rate90)} ${def.unit}/90 → attesi ≈${fmt(mm.lam)} in ${Math.round(pr.projMin)}'. ${mm.primText}. Probabilità ${pct(sel.p)} se gioca (intervallo ${pct(sel.pLow)}–${pct(sel.pHigh)}).`;
+        lines.push(sel);
+      }
+      if (!lines.length) continue;
+      for (const l of lines) l.ladder = lines.map(x => ({ k: x.k, line: x.line, p: x.p, fair: x.fair, level: x.level, ev: x.ev }));
+      const best = pickLine(lines, minFair);
+      if (best) { sels.push(best); const v = pickValue(lines, best); if (v) valueSels.push({ ...v, kind: 'valore' }); }
+      const trap = lines.find(l => l.level === FB.NO && l.win.n10 >= 6 && l.win.h10 / l.win.n10 >= 0.7 && l.fair >= 1.15);
+      if (trap) sels.push({ ...trap, hidden: true });
+    }
+  };
+  playerSels(plA, 'A'); playerSels(plB, 'B');
+
+  // === GOAL / NO GOAL e gol ===
+  const goals = buildGoals({ ctx, params, ratings, sA, sB, h2h, odds, calib, names, injuries, lineup, plA, plB, ratingQ, hId, aId, fxA, fxB, homeSeason, awaySeason });
+  for (const s of goals.sels) sels.push(s);
+
+  // === Giocatore ammonito ===
+  const cardRaw = cardsModule({ zoneBase, ref: ref && ref.status === 'ok' ? ref : null, h2h }, [
+    { players: plA, teamModel: mA, teamAvg: teamAvg.A, teamName: names.A, oppName: names.B },
+    { players: plB, teamModel: mB, teamAvg: teamAvg.B, teamName: names.B, oppName: names.A },
+  ]);
+  const cards = cardRaw.map(c => {
+    const fam = 'player:ycard';
+    const p = calibrate(c.p, fam, calib), pLow = calibrate(c.pLow, fam, calib), pHigh = calibrate(c.pHigh, fam, calib);
+    const cons = [], pros = [];
+    if (!c.opp.length) cons.push({ sev: 'minor', text: 'avversario diretto non identificato: duello non stimato' });
+    else pros.push(c.reasons[1]);
+    if (!c.tit.official && c.tit.pStart < 0.8) cons.push({ sev: c.tit.pStart < 0.6 ? 'major' : 'minor', text: `titolarità ${c.tit.label} (${pct(c.tit.pStart)})` });
+    if (!c.ref) cons.push({ sev: 'minor', text: 'arbitro non disponibile o con poche partite' });
+    if (c.n < 6) cons.push({ sev: 'minor', text: `campione ridotto (${c.n} partite)` });
+    if (c.subOff >= 0.4) cons.push({ sev: 'minor', text: `sostituito spesso prima dell'80' (${pct(c.subOff)})` });
+    if (c.h2h?.cards) pros.push(`ammonito ${c.h2h.cards} volte nei ${c.h2h.n} precedenti contro questo avversario`);
+    const api = odds?.booking?.[normTeam(c.player.name)];
+    const sel = finalize({
+      type: 'player', group: 'card', family: fam, mkey: 'ycard', k: 1, side: c.team === names.A ? 'A' : 'B', prio: PRIO.cards,
+      player: c.player, team: c.team, market: 'Ammonizione', line: 'Sì', p, pLow, pHigh, pModel: c.p, apiOdds: api,
+      relBase: c.rel, cons, pros, tit: c.tit, spec: { type: 'player', pid: c.player.id, mkey: 'ycard', k: 1 }, card: c,
+      win: { h5: c.c5, n5: Math.min(5, c.n), h10: c.c10, n10: Math.min(10, c.n), h15: Math.round(c.bookedPct * c.n), n15: c.n }, games: c.games, avgMin: c.avgMin,
+      series: (c.games || []).slice(0, 10).map(g => g.ycard).reverse(), thr: 1,
+    }, ctx);
+    sel.text = `${c.reasons[0]}. ${c.mainText} Probabilità ${pct(sel.p)} (intervallo ${pct(sel.pLow)}–${pct(sel.pHigh)}) · score di rischio ${c.score}/100.`;
+    return sel;
+  });
+  for (const c of cards.slice(0, 6)) if (c.p >= 0.2) sels.push(c);
+
+  // === Ritardi statistici ===
+  let streaks = { top: [], scanned: 0 };
+  if (!input.skipStreaks) {
+    const rowsA = homeSeason ? seasonRows(hId, homeSeason).filter(r => Date.parse(r.date) < now0) : [];
+    const rowsB = awaySeason ? seasonRows(aId, awaySeason).filter(r => Date.parse(r.date) < now0) : [];
+    const pById = new Map([...plA, ...plB].map(p => [p.id, p]));
+    const nextProb = e => streakNext(e, { team, goals, pById, hId, aId, names, calib });
+    streaks = streaksModule({ now: now0, nextProb, teams: [{ id: hId, name: names.A, rows: rowsA, fixtures: fxA }, { id: aId, name: names.B, rows: rowsB, fixtures: fxB }] });
+    for (const e of streaks.top) {
+      if (!e.sel) continue;
+      const s = finalize({ ...e.sel, cons: [...(e.sel.cons || [])], pros: [] }, ctx);
+      if (e.changed) s.cons.push({ sev: 'minor', text: 'la frequenza dell\'evento è calata di recente: il ritardo può riflettere un cambiamento reale' });
+      e.selection = finalize(s, ctx);
+    }
+  }
+
+  // ----- ordinamenti e gruppi -----
+  const shown = sels.filter(s => !s.hidden);
+  const avoid = sels.filter(s => s.hidden || s.level === FB.NO).sort((a, b) => b.p - a.p).slice(0, 12);
+  const visible = shown.filter(s => s.level !== FB.NO);
+  const best = visible.filter(s => levelW(s.level) >= 4).sort(better);
+  const byPrio = {};
+  for (const s of visible) (byPrio[s.prio] ||= []).push(s);
+  for (const k of Object.keys(byPrio)) byPrio[k].sort(better);
+  const uncertain = visible.filter(s => s.type === 'player' && s.tit && !s.tit.official && s.tit.pStart < 0.8 && s.p >= 0.55).sort(better);
+  const value = valueSels.filter(s => s.level !== FB.NO).sort(better);
+
+  // ----- doppia della partita -----
+  const cand = [...visible.filter(s => s.group !== 'goals' || s.p >= 0.45), ...value].filter((s, i, arr) => arr.findIndex(x => x.key === s.key) === i);
+  for (const s of cand) { s.matchId = fixture.fixture.id; s.conflictKey = conflictKey(s); }
+  const double = bestDouble(cand, rhoFb, { sameMatch: true, maxRho: 0.35 });
+
+  // ----- tabelle e informazioni sui dati -----
+  const table = {};
+  for (const m of METRICS) {
+    const tm = team[m];
+    const blk = (smp, side) => ({ l5: meanOf(smp.slice(0, 5).map(r => r[side][m]).filter(v => v != null)), l10: meanOf(smp.slice(0, 10).map(r => r[side][m]).filter(v => v != null)), l20: meanOf(smp.map(r => r[side][m]).filter(v => v != null)), venue: meanOf(smp.filter(r => r.isHome === (smp === sA)).map(r => r[side][m]).filter(v => v != null)), nv: smp.filter(r => r.isHome === (smp === sA)).length });
+    table[m] = { A: { made: blk(sA, 'own'), conc: blk(sA, 'opp'), mu: tm?.A.mu, muMkt: tm?.A.muMkt }, B: { made: blk(sB, 'own'), conc: blk(sB, 'opp'), mu: tm?.B.mu, muMkt: tm?.B.muMkt }, base: tm?.base, aA: tm?.A.a?.est, dB: tm?.A.d?.est, aB: tm?.B.a?.est, dA: tm?.B.d?.est };
+  }
+  const dates = [...sA, ...sB].map(r => Date.parse(r.date)).filter(Boolean);
+  const dataInfo = {
+    nA: sA.length, nB: sB.length, from: dates.length ? new Date(Math.min(...dates)) : null, to: dates.length ? new Date(Math.max(...dates)) : null,
+    sources: ['API-Football (partite, statistiche, formazioni, infortuni, arbitro)', odds ? `${odds.book || 'Bet365'} via API-Football (quote)` : null, ratings.hasElo ? 'ClubElo (forza squadre)' : null].filter(Boolean),
+    missing: [
+      goals.xgShare < 0.3 ? 'xG non fornito da API-Football per queste partite: per i gol uso i tiri in porta' : null,
+      !odds ? 'quote Bet365 non disponibili dall\'API: inseriscile nelle schede per il valore atteso' : null,
+      'mappe di calore, cross e altezza della linea difensiva: non forniti dalle fonti gratuite (uso posizioni da formazione, fuorigioco provocati e corner per tiro)',
+    ].filter(Boolean),
+    rating: { gap: ratings.gap, src: ratings.gapSrc, A: ratings.A, B: ratings.B, gapElo: ratings.gapElo, gapMkt: ratings.gapMkt },
+  };
+  const noValue = !best.length;
 
   return {
-    names, A, B, cross, zoneBase, leagueBase,
-    elite, players, value, uncertain, team,
-    main: players, aggressive: value, // compatibilità con lo scanner
-    duels: realDuels(sqA, sqB, names.A, names.B, zoneBase),
-    combos: combos([...players, ...team, ...value]),
-    warnings,
+    version: MODEL_VERSION, names, ids: { A: hId, B: aId }, isCup, params,
+    selections: sels, visible, best, byPrio, value, avoid, uncertain, goals, cards, streaks, double,
+    team, table, duels: realDuels(sqA, sqB, names.A, names.B, zoneBase).map(d => ({ ...d, a: { ...d.a, fd: r1(d.a.fd), drib: r1(d.a.drib) }, d: { ...d.d, fc: r1(d.d.fc) } })),
+    warnings, info, dataInfo, noValue, ratings: dataInfo.rating,
+    A: { recs: sA }, B: { recs: sB },
+    // compatibilità con le versioni precedenti dello scanner
+    players: visible.filter(s => s.type === 'player'), elite: best, main: visible,
   };
+}
+
+// ---------- Solo modelli di squadra (taratura dei parametri nel backtest) ----------
+export function teamModelsOnly(input) {
+  const { fixture, homeFixtures = [], awayFixtures = [], odds = null, eloRows = null } = input;
+  const params = mergeParams(input.params);
+  const hId = fixture.teams.home.id, aId = fixture.teams.away.id;
+  const fxA = homeFixtures.slice(0, 20), fxB = awayFixtures.slice(0, 20);
+  const allFx = [...new Map([...fxA, ...fxB].map(f => [f.id, f])).values()];
+  const ratings = makeRatings({ eloRows, fixtures: allFx, A: { id: hId, name: fixture.teams.home.name }, B: { id: aId, name: fixture.teams.away.name }, odds });
+  ratings.A.id = hId; ratings.B.id = aId;
+  const sA = teamSample(hId, fxA, ratings, params), sB = teamSample(aId, fxB, ratings, params);
+  const ctx = { A: { id: hId }, B: { id: aId }, sA, sB, ratings, params };
+  const team = {};
+  team.shots = teamMetricModel('shots', ctx);
+  ctx.shotsModel = team.shots;
+  for (const m of METRICS) if (m !== 'shots') team[m] = teamMetricModel(m, ctx);
+  return { team, ratings, nA: sA.length, nB: sB.length };
+}
+
+// ---------- GOAL / NO GOAL ----------
+function buildGoals(o) {
+  const { ctx, params, ratings, sA, sB, h2h, odds, calib, names, injuries, lineup, plA, plB, ratingQ, hId, aId } = o;
+  const gm = goalsModel({ sA, sB, ratings, params, h2h, A: { id: hId }, B: { id: aId }, date: ctx.date });
+  let lA = gm.lA, lB = gm.lB, src = 'modello (gol + xG/tiri in porta, corretti per livello)';
+  const cons = [], pros = [];
+  // assenze offensive e difensive (infortuni o formazione ufficiale)
+  const absent = (profiles, teamId) => profiles.filter(p => (injuries?.get(p.id)?.out) || (lineup && (!lineup.teams || lineup.teams.has(teamId)) && !lineup.ids.has(p.id)));
+  const shareOut = (teamId, fx) => {
+    let tot = 0, out = 0;
+    const outIds = new Set([...(injuries ? [...injuries].filter(([, v]) => v.out).map(([id]) => id) : [])]);
+    if (lineup && (!lineup.teams || lineup.teams.has(teamId))) {
+      const regs = new Map();
+      for (const f of fx.slice(0, 10)) for (const p of f.players?.[teamId] || []) if (!p.sub) regs.set(p.id, (regs.get(p.id) || 0) + 1);
+      for (const [id, c] of regs) if (c >= 6 && !lineup.ids.has(id)) outIds.add(id);
+    }
+    for (const f of fx.slice(0, 15)) for (const p of f.players?.[teamId] || []) { const v = (p.goals || 0) + 0.5 * (p.ast || 0) + 0.08 * (p.shots || 0); tot += v; if (outIds.has(p.id)) out += v; }
+    return tot ? out / tot : 0;
+  };
+  const shA = shareOut(hId, o.fxA), shB = shareOut(aId, o.fxB);
+  if (shA >= 0.08) { lA *= clamp(1 - 0.55 * shA, 0.75, 1); cons.push({ sev: 'minor', text: `${names.A}: assenti giocatori che valgono il ${Math.round(shA * 100)}% della produzione offensiva` }); }
+  if (shB >= 0.08) { lB *= clamp(1 - 0.55 * shB, 0.75, 1); cons.push({ sev: 'minor', text: `${names.B}: assenti giocatori che valgono il ${Math.round(shB * 100)}% della produzione offensiva` }); }
+  const lAm = lA, lBm = lB;
+  // mercato: 1X2, Under/Over 2,5, Goal/No Goal
+  let mkt = null;
+  if (odds?.x12) {
+    const t = { pH: odds.x12.pH, pA: odds.x12.pA };
+    const ou = odds.ou?.goals?.T?.find(x => x.line === 2.5);
+    if (ou) t.pO25 = (1 / ou.over) / (1 / ou.over + 1 / ou.under);
+    if (odds.btts) t.pBtts = (1 / odds.btts.yes) / (1 / odds.btts.yes + 1 / odds.btts.no);
+    const fit = fitMarketLambdas(t, params.rho, lA + lB);
+    if (fit) {
+      mkt = { lA: fit.lA, lB: fit.lB, t };
+      lA = Math.exp(params.marketW * Math.log(lAm) + (1 - params.marketW) * Math.log(fit.lA));
+      lB = Math.exp(params.marketW * Math.log(lBm) + (1 - params.marketW) * Math.log(fit.lB));
+      src = 'modello + mercato Bet365 (1X2' + (t.pO25 != null ? ', Under/Over 2,5' : '') + (t.pBtts != null ? ', Goal/No Goal' : '') + ')';
+    }
+  }
+  const M = scoreMatrix(lA, lB, params.rho), g = goalMarkets(M);
+  const gModel = goalMarkets(scoreMatrix(lAm, lBm, params.rho));
+  const cv = Math.sqrt(1 / (gm.aA.neff + params.k.goals) + 1 / (gm.dB.neff + params.k.goals) + Math.pow(Math.LN10 * (ratings.sigma || 200) / params.D.goals, 2) + 0.01) * (mkt ? Math.sqrt(params.marketW) : 1);
+  const f = Math.exp(1.2816 * cv);
+  const gLo = goalMarkets(scoreMatrix(lA / f, lB / f, params.rho)), gHi = goalMarkets(scoreMatrix(lA * f, lB * f, params.rho));
+  const s1 = gm.s1;
+  const half = (l1, l2) => (1 - Math.exp(-l1)) * (1 - Math.exp(-l2));
+  const b1 = half(lA * s1, lB * s1), b2 = half(lA * (1 - s1), lB * (1 - s1));
+  const b1lo = half(lA * s1 / f, lB * s1 / f), b1hi = half(lA * s1 * f, lB * s1 * f), b2lo = half(lA * (1 - s1) / f, lB * (1 - s1) / f), b2hi = half(lA * (1 - s1) * f, lB * (1 - s1) * f);
+  // ultime 5/10: frequenze reali di GOAL e gol segnati (solo come controllo)
+  const freq = (smp, fn) => { const l = smp.filter(r => r.fx.goals).map(r => fn(r.isHome ? r.fx.goals.h : r.fx.goals.a, r.isHome ? r.fx.goals.a : r.fx.goals.h)); return { f5: l.slice(0, 5), f10: l.slice(0, 10) }; };
+  const bt = (gf, ga) => gf > 0 && ga > 0, sc = gf => gf > 0;
+  const fA = freq(sA, bt), fB = freq(sB, bt), sAq = freq(sA, sc), sBq = freq(sB, sc);
+  const rate = l => (l.length ? l.filter(Boolean).length / l.length : null);
+  if (gm.xgShare < 0.3) cons.push({ sev: 'minor', text: 'xG non disponibile per gran parte del campione: stima dai tiri in porta' });
+  else pros.push(`xG disponibile nel ${Math.round(gm.xgShare * 100)}% delle partite`);
+  if (mkt) {
+    const d = gModel.btts - (mkt.t.pBtts ?? goalMarkets(scoreMatrix(mkt.lA, mkt.lB, params.rho)).btts);
+    if (Math.abs(d) > 0.15) cons.push({ sev: 'major', text: `il modello (GOAL ${Math.round(gModel.btts * 100)}%) si discosta molto dal mercato: manca probabilmente un'informazione` });
+    else if (Math.abs(d) > 0.08) cons.push({ sev: 'minor', text: `modello e mercato non del tutto allineati sul GOAL (${d > 0 ? '+' : ''}${Math.round(d * 100)} punti)` });
+    else pros.push('modello e mercato allineati');
+  }
+  const relBase = clamp(0.35 * Math.min(1, (gm.nA + gm.nB) / 30) + 0.25 * ratingQ + 0.2 * Math.min(1, gm.xgShare + 0.4) + 0.2 * (mkt ? 1 : 0.75), 0, 1);
+  const mk = (mktKey, label, line, pRaw, lo, hi, api, apiOther, extraCons = [], extraPros = [], spec) => {
+    const fam = 'goals:' + mktKey;
+    const p = calibrate(pRaw, fam, calib);
+    return finalize({
+      type: 'goals', group: 'goals', family: fam, mkt: mktKey, prio: PRIO.goals, label, line, p, pLow: calibrate(Math.min(lo, hi, pRaw), fam, calib), pHigh: calibrate(Math.max(lo, hi, pRaw), fam, calib), pModel: pRaw,
+      apiOdds: api, apiOther, relBase, cons: [...cons, ...extraCons], pros: [...pros, ...extraPros], spec,
+    }, ctx);
+  };
+  const bttsOdd = odds?.btts, ou = L => odds?.ou?.goals?.T?.find(x => x.line === L), homeOU = odds?.ou?.goals?.A?.find(x => x.line === 0.5), awayOU = odds?.ou?.goals?.B?.find(x => x.line === 0.5);
+  const formTxt = (l, n) => (l.length ? `${l.filter(Boolean).length}/${l.length}` : '–');
+  const bttsCons = [], bttsPros = [];
+  const rb = rate([...fA.f10, ...fB.f10]);
+  if (rb != null) { if (g.btts >= 0.55 && rb < 0.35) bttsCons.push({ sev: 'minor', text: `nelle ultime 10 il GOAL è uscito solo ${formTxt([...fA.f10, ...fB.f10])}` }); if (g.btts >= 0.55 && rb >= 0.6) bttsPros.push(`GOAL in ${formTxt([...fA.f10, ...fB.f10])} delle ultime 10 delle due squadre`); }
+  const sels = [
+    mk('btts', 'GOAL (segnano entrambe)', 'Sì', g.btts, gLo.btts, gHi.btts, bttsOdd?.yes, bttsOdd?.no, bttsCons, bttsPros, { type: 'goals', mkt: 'btts' }),
+    mk('nobtts', 'NO GOAL (almeno una a zero)', 'Sì', g.noBtts, 1 - gHi.btts, 1 - gLo.btts, bttsOdd?.no, bttsOdd?.yes, [], [], { type: 'goals', mkt: 'nobtts' }),
+    mk('hs', `${names.A} segna`, 'Sì', g.homeScores, gLo.homeScores, gHi.homeScores, homeOU?.over, homeOU?.under, [], [], { type: 'goals', mkt: 'hs' }),
+    mk('as', `${names.B} segna`, 'Sì', g.awayScores, gLo.awayScores, gHi.awayScores, awayOU?.over, awayOU?.under, [], [], { type: 'goals', mkt: 'as' }),
+    ...[1.5, 2.5, 3.5].flatMap(L => [
+      mk('o' + String(L).replace('.', ''), `Gol totali Over ${fmt(L)}`, `Over ${fmt(L)}`, g.over[L], gLo.over[L], gHi.over[L], ou(L)?.over, ou(L)?.under, [], [], { type: 'goals', mkt: 'ou', line: L, dir: 'over' }),
+      mk('u' + String(L).replace('.', ''), `Gol totali Under ${fmt(L)}`, `Under ${fmt(L)}`, 1 - g.over[L], 1 - gHi.over[L], 1 - gLo.over[L], ou(L)?.under, ou(L)?.over, [], [], { type: 'goals', mkt: 'ou', line: L, dir: 'under' }),
+    ]),
+    mk('btts1h', 'GOAL nel 1° tempo', 'Sì', b1, b1lo, b1hi, odds?.btts1h?.yes, odds?.btts1h?.no, [], [], { type: 'goals', mkt: 'btts1h' }),
+    mk('btts2h', 'GOAL nel 2° tempo', 'Sì', b2, b2lo, b2hi, odds?.btts2h?.yes, odds?.btts2h?.no, [], [], { type: 'goals', mkt: 'btts2h' }),
+  ];
+  for (const s of sels) s.text = `Gol attesi ${names.A} ${fmt(lA)} · ${names.B} ${fmt(lB)} (${src}). Probabilità ${pct(s.p)} (intervallo ${pct(s.pLow)}–${pct(s.pHigh)}).`;
+  return {
+    lA, lB, lAm, lBm, mkt, src, s1, xgShare: gm.xgShare, g, gModel, sels, cons, pros, rel: relBase,
+    form: { A: { btts5: fA.f5, btts10: fA.f10, sc5: sAq.f5, sc10: sAq.f10 }, B: { btts5: fB.f5, btts10: fB.f10, sc5: sBq.f5, sc10: sBq.f10 } },
+    p1x2: { H: g.H, D: g.D, A: g.A }, enough: gm.nA >= 6 && gm.nB >= 6,
+  };
+}
+
+// ---------- probabilità per la prossima partita degli eventi in ritardo ----------
+function streakNext(e, { team, goals, pById, hId, aId, names, calib }) {
+  const isA = e.teamId === hId, sc = isA ? 'A' : 'B';
+  const gg = goals?.g;
+  const gs = (mkt, extra = {}) => goals.sels.find(s => s.mkt === mkt && Object.entries(extra).every(([k, v]) => s.spec[k] === v));
+  if (e.kind === 'team' && gg) {
+    const map = {
+      o15: ['o15'], o25: ['o25'], o35: ['o35'], u15: ['u15'], u25: ['u25'], u35: ['u35'], gg: ['btts'], ng: ['nobtts'],
+      scored: [isA ? 'hs' : 'as'],
+    };
+    if (map[e.ev]) { const s = goals.sels.find(x => x.mkt === map[e.ev][0]); if (s) return { p: s.p, src: 'modello gol (Dixon-Coles)', sel: s }; }
+    if (e.ev === 'win') return { p: isA ? gg.H : gg.A, src: 'modello gol (Dixon-Coles)' };
+    if (e.ev === 'draw') return { p: gg.D, src: 'modello gol (Dixon-Coles)' };
+    if (e.ev === 'loss') return { p: isA ? gg.A : gg.H, src: 'modello gol (Dixon-Coles)' };
+    if (e.ev === 'conceded') { const s = goals.sels.find(x => x.mkt === (isA ? 'as' : 'hs')); return s ? { p: s.p, src: 'modello gol (Dixon-Coles)' } : null; }
+    if (e.ev === 'cs') return { p: isA ? gg.cleanA : gg.cleanB, src: 'modello gol (Dixon-Coles)' };
+    if (e.ev === 'g1h') return { p: 1 - Math.exp(-(goals.lA + goals.lB) * goals.s1), src: 'modello gol (primo tempo)' };
+    if (e.ev === 'g2h') return { p: 1 - Math.exp(-(goals.lA + goals.lB) * (1 - goals.s1)), src: 'modello gol (secondo tempo)' };
+    return null;
+  }
+  if (e.kind === 'stat') {
+    const tm = team[e.metric];
+    if (!tm) return null;
+    const side = e.sideKey === 'own' ? tm[sc] : tm[sc === 'A' ? 'B' : 'A'];
+    const lp = lineProb(side, 'over', e.th);
+    const p = calibrate(lp.p, 'team:' + e.metric, calib);
+    const scope = e.sideKey === 'own' ? sc : sc === 'A' ? 'B' : 'A';
+    return {
+      p, src: 'modello della statistica di squadra',
+      sel: { type: 'team', group: 'streak', family: 'team:' + e.metric, metric: e.metric, scope, dir: 'over', k: e.th, prio: PRIO[e.metric], label: `${TEAM_METRICS[e.metric]} ${names[scope]}`, line: `Over ${fmt(e.th - 0.5)}`, team: names[scope], p, pLow: calibrate(lp.pLow, 'team:' + e.metric, calib), pHigh: calibrate(lp.pHigh, 'team:' + e.metric, calib), relBase: 0.6, cons: [], spec: { type: 'team', metric: e.metric, scope, dir: 'over', k: e.th } },
+    };
+  }
+  if (e.kind === 'player') {
+    const pr = pById.get(e.player.id);
+    const mm = pr?.markets?.[e.mkey];
+    if (!pr || !mm) return null;
+    const lp = playerLineProb(pr, mm, e.k);
+    const p = calibrate(lp.p, 'player:' + e.mkey, calib);
+    return {
+      p, src: 'modello del giocatore (minuti × tasso × incrocio)',
+      sel: { type: 'player', group: 'streak', family: 'player:' + e.mkey, mkey: e.mkey, k: e.k, side: sc, prio: PRIO.pshots, player: e.player, team: e.team, market: PLAYER_MARKETS[e.mkey].label, line: `${e.k}+`, p, pLow: calibrate(lp.pLow, 'player:' + e.mkey, calib), pHigh: calibrate(lp.pHigh, 'player:' + e.mkey, calib), relBase: 0.55, tit: pr.tit, cons: pr.tit.pStart < 0.8 && !pr.tit.official ? [{ sev: 'minor', text: 'titolarità non sicura' }] : [], spec: { type: 'player', pid: e.player.id, mkey: e.mkey, k: e.k } },
+    };
+  }
+  return null;
+}
+
+// ---------- correlazioni per le doppie ----------
+function conflictKey(s) {
+  if (s.type === 'team') return `t-${s.metric}-${s.scope}`;
+  if (s.type === 'player') return `p-${s.player.id}-${s.mkey}`;
+  if (s.type === 'goals') return s.mkt === 'btts' || s.mkt === 'nobtts' ? 'g-btts' : s.spec?.mkt === 'ou' ? `g-ou-${s.spec.line}` : `g-${s.mkt}`;
+  return s.key;
+}
+const famOf = s => s.type === 'team' ? s.metric : s.type === 'player' ? ({ shots: 'shots', sot: 'sot', offsides: 'offsides', foulsC: 'fouls', foulsD: 'foulsD', ycard: 'cards' })[s.mkey] : 'goals';
+const sideOf = s => s.type === 'team' ? s.scope : s.type === 'player' ? s.side : 'T';
+export function rhoFb(a, b) {
+  const fa = famOf(a), fb = famOf(b), sa = sideOf(a), sb = sideOf(b);
+  const da = a.dir || 'over', db = b.dir || 'over', same = da === db ? 1 : -1;
+  if (a.type === 'player' && b.type === 'player' && a.player.id === b.player.id) {
+    if ((fa === 'shots' && fb === 'sot') || (fa === 'sot' && fb === 'shots')) return 0.6;
+    if ((fa === 'fouls' && fb === 'cards') || (fa === 'cards' && fb === 'fouls')) return 0.5;
+    return 0.15;
+  }
+  if (fa === 'goals' && fb === 'goals') {
+    const g = s => s.mkt;
+    const pair = [g(a), g(b)].sort().join('|');
+    if (/btts\|o(15|25|35)/.test(pair)) return 0.5;
+    if (/nobtts\|u(15|25|35)/.test(pair)) return 0.5;
+    if (/btts\|u|nobtts\|o/.test(pair)) return -0.45;
+    return 0.25;
+  }
+  if (fa === 'goals' || fb === 'goals') return VOLUME.has(fa) || VOLUME.has(fb) ? 0.2 : 0.05;
+  if (sa === 'T' || sb === 'T') return fa === fb ? 0.55 * same : 0.15 * same;
+  if (sa === sb) {
+    if (VOLUME.has(fa) && VOLUME.has(fb)) return (fa === fb ? 0.45 : 0.32) * same;
+    if ((fa === 'fouls' || fa === 'cards') && (fb === 'fouls' || fb === 'cards')) return 0.4 * same;
+    if (fa === 'foulsD' || fb === 'foulsD') return 0.1 * same;
+    return 0.1 * same;
+  }
+  // squadre opposte
+  if (VOLUME.has(fa) && VOLUME.has(fb)) return -0.12 * same;
+  if ((fa === 'fouls' && fb === 'foulsD') || (fa === 'foulsD' && fb === 'fouls')) return 0.35 * same;
+  if ((fa === 'cards' || fa === 'fouls') && (fb === 'cards' || fb === 'fouls')) return 0.25 * same;
+  return 0.05;
 }

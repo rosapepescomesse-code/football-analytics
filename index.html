@@ -40,7 +40,7 @@
         <label class="check"><input type="checkbox" id="same-comp" /> Usa solo le partite della stessa competizione</label>
         <div class="picker-actions">
           <label class="check"><input type="checkbox" id="only-favs" /> Solo campionati preferiti ⭐</label>
-          <button id="scan-btn" class="ghost">⚡ Scanner giornata</button>
+          <span class="pa-btns"><button id="lab-btn" class="ghost">🧪 Verifica modello</button><button id="scan-btn" class="ghost">⚡ Scanner giornata</button></span>
         </div>
         <div id="pass-box" class="row hidden">
           <input type="password" id="pass" placeholder="Password del sito" />
@@ -53,10 +53,11 @@
     <!-- Schermata di analisi -->
     <section id="scanner" class="hidden"></section>
     <section id="analysis" class="hidden"></section>
+    <section id="lab" class="hidden"></section>
   </main>
 
   <aside id="basket" class="drawer hidden"></aside>
 
-  <script type="module" src="app.js?v=9.2"></script>
+  <script type="module" src="app.js?v=11.0"></script>
 </body>
 </html>

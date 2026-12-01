@@ -82,3 +82,35 @@ Ogni giocata ha un **punteggio 0-100** e un livello: 💎 **Top** (80+) · **For
 - Basta che esca **una** delle due squadre: viene applicata subito, l'altra resta stimata.
 - **Controllo automatico**: con la partita aperta, da 75' prima del calcio d'inizio l'app cerca le ufficiali ogni 3 minuti e le applica da sola (1 richiesta a controllo).
 - **✍️ Incolla formazioni**: copia l'undici da Sky Sport (o da qualsiasi sito) e incollalo; l'app riconosce i giocatori per cognome, ignora panchina e allenatore, e applica le squadre con almeno 9 titolari riconosciuti.
+
+## Versione 10 — Livello dell'avversario, precedenti e mercato
+Corregge il caso "Bayern Under 6,5 corner Molto forte" con precedenti 18 · 7 · 9.
+- **Livello dell'avversario**: prima i corner concessi dall'Hertha (misurati contro squadre di 2. Bundesliga) e quelli battuti dal Bayern (contro Bundesliga e Champions) venivano mediati come se fossero sulla stessa scala. Ora ogni campione viene riportato alla forza dell'avversario di oggi (corner, tiri, tiri in porta). La differenza di forza si legge dalle **quote 1X2 di Bet365** (metodo più affidabile); se mancano, da una tabella indicativa dei campionati su scala Elo.
+- **Precedenti**: entrano nella probabilità (ogni sfida recente pesa come ~2 partite normali, metà peso ogni 3 anni) e contano come fattore contrario. Con 0 su 3 il segnale scende al massimo a Interessante.
+- **Mercato**: se Bet365 offre le linee corner, il modello viene avvicinato alla media del bookmaker (40%) e, se se ne discosta di oltre il 28%, compare il bollino ✗ Mercato (al massimo Forte).
+- **NBA**: ritmo partita (possessi stimati) nelle proiezioni e nuovo bollino "Ritmo".
+- Nuova richiesta API per partita: `odds` (1 richiesta, resta in memoria 30 minuti).
+
+## Versione 11 — Nuovo motore di studio (calcio e NBA)
+Riscrittura completa dei calcoli. Dettagli tecnici, errori trovati e fonti in **AUDIT_MOTORE.md**.
+
+**Cosa cambia per te**
+- In ogni scheda: **probabilità con intervallo**, **affidabilità** (alta/media/bassa), motivi a favore ✓ e **contrari ✗**, e il campo **Quota Bet365**.
+  Scrivi la quota che vedi su Bet365: l'app calcola valore atteso (EV), probabilità implicita ed edge e aggiorna la classe.
+  Le quote che inserisci vengono usate esattamente così e restano salvate.
+- **Classi**: Top · Forte · Interessante · Da evitare (calcio); Fortissimo · Forte · Medio · Interessante (NBA).
+  Top e Forte solo con valore atteso positivo alla quota: senza quota una selezione resta "Interessante · ⏳ quota" e la scheda dice da che quota diventa Forte o Top.
+- **Doppie in alto**, subito sotto il nome della partita: *Doppia della partita* (le due migliori selezioni combinabili, correlazione considerata)
+  e *Doppia del giorno* (dalle selezioni dello scanner della giornata). La vecchia sezione doppie in fondo è stata tolta.
+- Calcio, nuove schede: **Studio** (selezioni nell'ordine del manuale: tiri squadra, tiri giocatori, falli e duelli, tiri in porta, fuorigioco, corner, cartellini, gol),
+  **GOAL / NO GOAL**, **Ammoniti**, **Ritardi** (card quadrate), **Dati**. Lo scanner ha le stesse aree con filtro per partita.
+- Sezione **"Sembrano sicure, ma da evitare"**: frequenze alte ma contraddizioni o valore negativo (il caso Bayern Under corner).
+- NBA: proiezioni da **minuti × opportunità** (tiri tentati, liberi, palloni da rimbalzo, canestri dei compagni) con simulazione; injury report ESPN;
+  scheda **Opportunità**; tocca le linee (10+, 15+, 20+…) per cambiare soglia; anche stoppate, recuperi e P+R, P+A, R+A, PRA (solo over).
+- **🧪 Verifica modello** (pagina iniziale): registro di tutte le previsioni, verifica esiti, Brier, log loss, curva di calibrazione,
+  risultati per classe, mercato e fascia di quota (1,20–1,29 … 2,00+), ROI e CLV con le quote reali, simulazione su partite passate,
+  calibrazione appresa e taratura del 75/25.
+
+**Installazione**: carica tutti i file (anche i nuovi nella cartella `api`: `elo.js`, `nbainjuries.js`). Nessuna nuova variabile su Vercel.
+Il file `score.js` non serve più: puoi cancellarlo. Alla prima apertura l'app riscarica le statistiche (formato nuovo): qualche richiesta in più una volta sola.
+Richieste API-Football per la prima analisi di una partita: circa 10-14 (quote, allenatori, 20 partite per squadra), poi restano in memoria.

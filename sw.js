@@ -1,6 +1,6 @@
 // Service worker minimo: rende il sito installabile. Prende sempre la versione più recente
 // dalla rete e usa la copia salvata solo se sei offline. Le richieste ai dati (/api) non vengono mai salvate.
-const CACHE = 'fa-v7';
+const CACHE = 'fa-v9';
 self.addEventListener('install', e => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())

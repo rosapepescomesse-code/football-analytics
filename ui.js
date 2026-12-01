@@ -1,15 +1,17 @@
-// Elementi grafici condivisi tra Calcio e NBA: pannello filtri, caricamento stile terminale,
-// numeri animati, mini barre delle ultime partite.
+// Elementi grafici condivisi tra Calcio e NBA: filtri, caricamento stile terminale, numeri animati,
+// mini barre, classi, quote Bet365 e valore atteso, motivazioni favorevoli/contrarie.
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt2 = v => Number(v).toFixed(2).replace('.', ',');
+const pct = p => (p == null ? '–' : Math.round(p * 100) + '%');
 
 // ---------- Impostazioni salvate ----------
 const KEY = 'fa-settings';
 export function getSettings() {
   let s = {};
   try { s = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* vuoto */ }
-  return { minOdds: s.minOdds || 1.2, minFair: s.minFair || 1.3, level: s.level || 'all', market: s.market || 'all' };
+  const lv = { mf: 'strong', buona: 'all' }[s.level] || s.level || 'all';
+  return { minOdds: s.minOdds || 1.2, minFair: s.minFair || 1.3, level: lv, market: s.market || 'all', sort: s.sort || 'ev', nbaLevel: s.nbaLevel || 'all' };
 }
 export function saveSettings(patch) {
   const s = { ...getSettings(), ...patch };
@@ -17,27 +19,41 @@ export function saveSettings(patch) {
   return s;
 }
 
-// ---------- Pannello di controllo ----------
-// oddsKey: 'minOdds' (NBA, quota stimata) oppure 'minFair' (calcio, quota giusta)
-export function controlsHtml(markets, oddsKey = 'minOdds') {
-  const s = getSettings();
-  const lv = oddsKey === 'minFair'
-    ? [['all', 'Tutti'], ['strong', 'Forte +'], ['mf', 'Molto forte +'], ['top', 'Solo Top']]
-    : [['all', 'Tutti'], ['buona', 'Buona +'], ['strong', 'Forte +'], ['top', 'Solo Top']];
-  return `
-  <div class="controls">
-    <label class="ctl"><span>${oddsKey === 'minFair' ? 'QUOTA GIUSTA MIN.' : 'QUOTA MIN.'}</span>
-      <input type="number" id="min-odds" data-key="${oddsKey}" step="0.05" min="1.01" max="3" value="${s[oddsKey].toFixed(2)}">
-    </label>
-    <div class="ctl"><span>LIVELLO</span><div class="seg">
-      ${lv.map(([v, l]) => `<button data-lvl="${v}" class="${s.level === v ? 'on' : ''}">${l}</button>`).join('')}
-    </div></div>
-    <label class="ctl"><span>MERCATO</span>
-      <select id="mkt-filter"><option value="all">Tutti i mercati</option>
-        ${markets.map(m => `<option value="${esc(m)}" ${s.market === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}
-      </select>
-    </label>
-  </div>`;
+// ---------- Classi ----------
+const LVL_CLS = { Top: 'top', Fortissimo: 'top', 'Molto forte': 'mf', Forte: 'f', Medio: 'b', Buona: 'b', Interessante: 'int', 'Da evitare': 'no' };
+export const pillClass = l => LVL_CLS[l] || 'int';
+export const pill = (l, pending = false) => `<span class="pill ${pillClass(l)}">${l === 'Top' || l === 'Fortissimo' ? '💎 ' : l === 'Da evitare' ? '🚫 ' : ''}${esc(l)}${pending ? ' · ⏳ quota' : ''}</span>`;
+const W = { Top: 5, Fortissimo: 5, 'Molto forte': 4, Forte: 4, Medio: 3, Buona: 2, Interessante: 2, 'Da evitare': 0 };
+// filtro: all = tutto tranne "da evitare" · avoid = anche da evitare · strong = Forte e sopra · medio (NBA) · top = solo Top/Fortissimo
+export function applyLevel(level, f) {
+  const w = W[level] ?? 1;
+  if (f === 'avoid') return true;
+  if (f === 'top') return w >= 5;
+  if (f === 'strong') return w >= 4;
+  if (f === 'medio') return w >= 3;
+  return w > 0;
+}
+export function levelSeg(cur, sport) {
+  const opts = sport === 'nba'
+    ? [['all', 'Tutte'], ['medio', 'Medio +'], ['strong', 'Forte +'], ['top', 'Fortissimo'], ['avoid', '+ Da evitare']]
+    : [['all', 'Tutte'], ['strong', 'Top e Forte'], ['top', 'Solo Top'], ['avoid', '+ Da evitare']];
+  return `<div class="seg">${opts.map(([v, l]) => `<button data-lvl="${v}" class="${cur === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+}
+
+// ---------- Quota Bet365, valore atteso ----------
+export function oddsBox(s, key) {
+  const user = s.oddsSrc === 'utente';
+  const ev = s.ev;
+  const msg = ev == null
+    ? `<span class="muted">Inserisci la quota: Forte da <b>${fmt2(s.targetForte)}</b>, ${String(s.family || '').startsWith('nba') ? 'Fortissimo' : 'Top'} da <b>${fmt2(s.targetTop)}</b></span>`
+    : `<span class="${ev >= 0.03 ? 'okc' : ev >= 0 ? 'muted' : 'badc'}">EV <b>${ev >= 0 ? '+' : ''}${Math.round(ev * 100)}%</b> · prudente ${s.evLow >= 0 ? '+' : ''}${Math.round(s.evLow * 100)}% · implicita ${pct(s.implied)}${s.pMkt != null ? ` (senza margine ${pct(s.pMkt)})` : ''} · edge ${s.edge >= 0 ? '+' : ''}${Math.round(s.edge * 100)} punti</span>`;
+  return `<div class="oddsrow"><label>Quota Bet365 <input class="odds-in" data-okey="${esc(key)}" inputmode="decimal" placeholder="${s.odds && !user ? fmt2(s.odds) : '1,85'}" value="${user ? fmt2(s.odds) : ''}"></label>
+    ${s.odds && !user ? `<span class="small muted">API: <b>${fmt2(s.odds)}</b></span>` : ''}${msg}</div>`;
+}
+export function factorList(s, max = 3) {
+  const pros = (s.pros || []).slice(0, max), cons = (s.cons || []).slice(0, max + 1);
+  if (!pros.length && !cons.length) return '';
+  return `<div class="facts">${cons.map(c => `<div class="fact bad ${c.sev === 'major' ? 'major' : ''}">✗ ${esc(c.text)}</div>`).join('')}${pros.map(p => `<div class="fact good">✓ ${esc(p)}</div>`).join('')}</div>`;
 }
 
 // ---------- "Mostra tutti" ----------
@@ -47,33 +63,8 @@ export function limit(key, items, max = 12) {
   if (items.length <= max || expanded.has(key)) return { shown: items, more: '' };
   return { shown: items.slice(0, max), more: `<button class="ghost more" data-more="${esc(key)}">Mostra tutti (${items.length})</button>` };
 }
-
-export function bindControls(root, { onOdds, onFilter }) {
-  root.querySelectorAll('[data-more]').forEach(b => b.addEventListener('click', () => { expanded.add(b.dataset.more); onFilter(); }));
-  const inp = root.querySelector('#min-odds');
-  if (inp) inp.addEventListener('change', () => {
-    const v = Math.min(3, Math.max(1.01, parseFloat(String(inp.value).replace(',', '.')) || 1.2));
-    saveSettings({ [inp.dataset.key || 'minOdds']: v }); onOdds();
-  });
-  root.querySelectorAll('[data-lvl]').forEach(b => b.addEventListener('click', () => { saveSettings({ level: b.dataset.lvl }); onFilter(); }));
-  const sel = root.querySelector('#mkt-filter');
-  if (sel) sel.addEventListener('change', () => { saveSettings({ market: sel.value }); onFilter(); });
-}
-
-export function applyFilters(list) {
-  const s = getSettings();
-  return list.filter(x => {
-    const w = { Top: 5, 'Molto forte': 4, Forte: 3, Buona: 2, Interessante: 1 }[x.level] || 1;
-    if (s.level === 'buona' && w < 2) return false;
-    if (s.level === 'strong' && w < 3) return false;
-    if (s.level === 'mf' && w < 4) return false;
-    if (s.level === 'top' && w < 5) return false;
-    if (s.market !== 'all') {
-      const m = x.type === 'team' ? 'Squadra' : x.market;
-      if (m !== s.market) return false;
-    }
-    return true;
-  });
+export function bindMore(root, rerender) {
+  root.querySelectorAll('[data-more]').forEach(b => b.addEventListener('click', () => { expanded.add(b.dataset.more); rerender(); }));
 }
 
 // ---------- Caricamento stile terminale ----------
@@ -110,18 +101,18 @@ export function countUp(root) {
 export const num = v => `<span data-count="${esc(v)}">0</span>`;
 
 // ---------- Mini barre ultime partite (dalla più vecchia alla più recente) ----------
-export function bars(series, k) {
+export function bars(series, k, dir = 'over') {
   if (!series || !series.length) return '';
   const vals = series.map(v => (typeof v === 'boolean' ? (v ? 1 : 0) : v));
-  const max = Math.max(1, ...vals);
+  const max = Math.max(1, ...vals, k || 0);
   return `<div class="bars" title="Ultime partite, dalla più vecchia alla più recente">${series.map(v => {
-    const hit = typeof v === 'boolean' ? v : v >= k;
+    const hit = typeof v === 'boolean' ? v : dir === 'under' ? v < k : v >= k;
     const h = typeof v === 'boolean' ? 100 : Math.max(12, (v / max) * 100);
     return `<i class="${hit ? 'hit' : 'miss'}" style="height:${h}%" title="${typeof v === 'boolean' ? (v ? 'sì' : 'no') : esc(v)}"></i>`;
-  }).join('')}${typeof series[0] === 'boolean' ? '' : `<b class="thr" style="bottom:${(k / max) * 100}%"></b>`}</div>`;
+  }).join('')}${typeof series[0] === 'boolean' || k == null ? '' : `<b class="thr" style="bottom:${(k / max) * 100}%"></b>`}</div>`;
 }
 
-export const oddsChip = o => (o ? `<span class="odds" title="Quota stimata dai dati, non la quota reale del bookmaker">≈ ${fmt2(o)}</span>` : '');
+export const oddsChip = o => (o ? `<span class="odds" title="Quota giusta = 1 / probabilità">${fmt2(o)}</span>` : '');
 
 // ---------- Sfondo animato: rete di punti luminosi ----------
 (function startBackground() {
@@ -132,21 +123,17 @@ export const oddsChip = o => (o ? `<span class="odds" title="Quota stimata dai d
   document.body.prepend(c);
   const ctx = c.getContext('2d');
   const color = getComputedStyle(document.body).getPropertyValue('--accent').trim() || '#00e5ff';
-  let W, H, pts;
+  let Wd, H, pts;
   const init = () => {
-    W = c.width = innerWidth; H = c.height = innerHeight;
-    const n = W < 600 ? 28 : 64;
-    pts = Array.from({ length: n }, () => ({ x: Math.random() * W, y: Math.random() * H, vx: (Math.random() - .5) * .35, vy: (Math.random() - .5) * .35 }));
+    Wd = c.width = innerWidth; H = c.height = innerHeight;
+    const n = Wd < 600 ? 28 : 64;
+    pts = Array.from({ length: n }, () => ({ x: Math.random() * Wd, y: Math.random() * H, vx: (Math.random() - .5) * .35, vy: (Math.random() - .5) * .35 }));
   };
   init();
   addEventListener('resize', init);
   const tick = () => {
-    ctx.clearRect(0, 0, W, H);
-    for (const p of pts) {
-      p.x += p.vx; p.y += p.vy;
-      if (p.x < 0 || p.x > W) p.vx *= -1;
-      if (p.y < 0 || p.y > H) p.vy *= -1;
-    }
+    ctx.clearRect(0, 0, Wd, H);
+    for (const p of pts) { p.x += p.vx; p.y += p.vy; if (p.x < 0 || p.x > Wd) p.vx *= -1; if (p.y < 0 || p.y > H) p.vy *= -1; }
     ctx.strokeStyle = color; ctx.fillStyle = color;
     for (let i = 0; i < pts.length; i++) {
       for (let j = i + 1; j < pts.length; j++) {
@@ -184,8 +171,7 @@ export function gamesTable(games, cols, focus, k) {
 }
 
 // ---------- Aggiornamento automatico ----------
-// Ogni volta che il sito/app torna in primo piano controlla se è uscita una versione nuova e si ricarica da solo.
-export const APP_VERSION = '9.2';
+export const APP_VERSION = '11.0';
 async function checkUpdate() {
   try {
     const r = await fetch('/version.txt?t=' + Date.now(), { cache: 'no-store' });
@@ -202,19 +188,15 @@ if (typeof document !== 'undefined') {
   checkUpdate();
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate(); });
 }
-
-// ---------- App installabile (PWA) ----------
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && location.protocol === 'https:') {
   addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 }
-
 
 // ---------- Stelline sui Top ----------
 const rand = (a, b) => (a + Math.random() * (b - a)).toFixed(2);
 function sparkles(n = 16) {
   let h = '';
   for (let i = 0; i < n; i++) {
-    // distribuite lungo il bordo: alto, destra, basso, sinistra
     const side = i % 4, t = rand(4, 96);
     const pos = side === 0 ? `top:-7px;left:${t}%` : side === 1 ? `right:-7px;top:${t}%` : side === 2 ? `bottom:-7px;left:${t}%` : `left:-7px;top:${t}%`;
     h += `<i class="spark" style="${pos};--d:${rand(0, 2.4)}s;--s:${rand(10, 19)}px;--t:${rand(1.6, 2.8)}s"></i>`;
@@ -222,15 +204,11 @@ function sparkles(n = 16) {
   return h;
 }
 export function fxLayer(kind, level) {
-  return level === 'Top' ? `<div class="fx-layer" aria-hidden="true">${sparkles()}</div>` : '';
+  return level === 'Top' || level === 'Fortissimo' ? `<div class="fx-layer" aria-hidden="true">${sparkles()}</div>` : '';
 }
-
-// Le stelline si animano solo quando la scheda è visibile (risparmia batteria)
 let io = null;
 export function motion(root) {
   if (typeof window === 'undefined') return;
-  if (!io && 'IntersectionObserver' in window) {
-    io = new IntersectionObserver(es => es.forEach(e => e.target.classList.toggle('live', e.isIntersecting)), { rootMargin: '80px' });
-  }
+  if (!io && 'IntersectionObserver' in window) io = new IntersectionObserver(es => es.forEach(e => e.target.classList.toggle('live', e.isIntersecting)), { rootMargin: '80px' });
   root.querySelectorAll('.sig.lvl-top').forEach(card => { if (io) io.observe(card); else card.classList.add('live'); });
 }

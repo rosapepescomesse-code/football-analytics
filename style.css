@@ -316,3 +316,66 @@ body.nba .pill.b { color: #ff8a3d; background: rgba(255,138,61,.08); }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 80; background: rgba(8,20,16,.96); color: var(--mf); border: 1px solid rgba(57,255,136,.6);
   padding: 10px 16px; border-radius: 10px; font-weight: 700; box-shadow: 0 0 24px rgba(57,255,136,.35); animation: toastin .35s cubic-bezier(.2,.8,.2,1); }
 @keyframes toastin { from { opacity: 0; transform: translate(-50%, 12px); } }
+
+/* ===== versione 11: nuovo motore, moduli, valore e verifica ===== */
+.pill.no { color: var(--bad); background: rgba(255,77,109,.08); border-color: rgba(255,77,109,.6); }
+.sig.lvl-no { border-color: rgba(255,77,109,.35); opacity: .92; }
+.sig.lvl-no::before { background: var(--bad); }
+.sig.lvl-f { border-color: rgba(57,255,136,.35); }
+.sig.lvl-b::before { background: #00e5ff; }
+.probrow { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; font-size: 14px; }
+.probrow b { font-size: 17px; }
+.rel { font-size: 12.5px; font-weight: 700; border-radius: 6px; padding: 1px 7px; border: 1px solid currentColor; }
+.rel-alta { color: var(--mf); } .rel-media { color: var(--int); } .rel-bassa { color: var(--bad); }
+.oddsrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13.5px; padding: 6px 10px; border-radius: 8px; border: 1px dashed rgba(255,210,63,.5); background: rgba(255,210,63,.05); }
+.oddsrow label { display: flex; gap: 6px; align-items: center; color: #ffe9a6; font-weight: 700; }
+.odds-in { width: 5.2em; background: rgba(5,12,26,.85); color: var(--text); border: 1px solid var(--line2); border-radius: 6px; padding: 4px 6px; font: inherit; }
+.okc { color: var(--mf); } .badc { color: var(--bad); }
+.facts { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.fact.good { color: var(--mf); } .fact.bad { color: #ffb3c0; } .fact.bad.major { color: var(--bad); font-weight: 700; }
+details.calc { font-size: 13.5px; border-top: 1px dashed var(--line); padding-top: 6px; }
+details.calc summary { cursor: pointer; color: var(--accent); font-weight: 700; margin-bottom: 6px; }
+details.calc > * + * { margin-top: 6px; }
+.tabsbar { display: flex; gap: 4px; flex-wrap: wrap; margin: 14px 0 4px; border: 1px solid var(--line2); border-radius: 10px; padding: 4px; background: var(--panel); position: sticky; top: 56px; z-index: 4; backdrop-filter: blur(8px); }
+.tabsbar button { background: transparent; color: var(--muted); box-shadow: none; padding: 7px 11px; font-size: 13.5px; }
+.tabsbar button.on { background: var(--accent); color: #04101c; }
+.tabsbar button:hover { transform: none; }
+.grid.g2 { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+.dbl { border-color: rgba(255,210,63,.45); }
+.dbl::before { background: #ffd23f; opacity: 1; }
+.dbl-h { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+.leg { display: flex; flex-direction: column; padding: 6px 8px; border-left: 2px solid #ffd23f; background: rgba(255,210,63,.05); border-radius: 0 6px 6px 0; }
+.note { color: var(--int); }
+.infobox { background: rgba(0,229,255,.05); border: 1px solid var(--line2); border-radius: 10px; padding: 8px 12px; margin: 8px 0; font-size: 13.5px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; margin-bottom: 8px; }
+.kpi { background: rgba(5,12,26,.65); border: 1px solid var(--line); border-radius: 10px; padding: 8px; text-align: center; }
+.kpi .v { font-size: 22px; font-weight: 800; font-family: var(--mono); color: var(--accent); }
+.kpi .l { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+.kpi .s { font-size: 11.5px; color: var(--muted); }
+.ctab td { white-space: normal; vertical-align: top; }
+/* ritardi: card quadrate */
+.sq-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.sq { aspect-ratio: 1 / 1; min-height: 230px; display: flex; flex-direction: column; gap: 4px; padding: 12px; border-radius: 12px; border: 1px solid var(--line2); background: var(--panel); position: relative; overflow: auto; }
+.sq-who { font-weight: 800; } .sq-ev { color: var(--accent); font-weight: 700; font-size: 14.5px; }
+.sq-big { font-family: var(--mono); font-size: 34px; font-weight: 800; line-height: 1; } .sq-big span { font-size: 13px; color: var(--muted); margin-left: 6px; font-weight: 600; }
+.sq-grid2 { display: grid; grid-template-columns: auto 1fr; gap: 1px 10px; } .sq-grid2 b { text-align: right; font-family: var(--mono); }
+.sq-tags { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.sq .an { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .6px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
+.sq-foot { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-top: auto; }
+.an-ordinario { border-color: var(--line2); } .an-ordinario .an { color: var(--muted); }
+.an-interessante { border-color: rgba(0,229,255,.6); } .an-interessante .an { color: var(--accent); }
+.an-anomalo { border-color: rgba(255,210,63,.7); box-shadow: 0 0 14px rgba(255,210,63,.18); } .an-anomalo .an { color: #ffd23f; }
+.an-eccezionale { border-color: rgba(255,94,196,.8); box-shadow: 0 0 18px rgba(255,94,196,.25); } .an-eccezionale .an { color: #ff5ec4; }
+/* scala delle linee NBA cliccabile */
+button.rung { background: rgba(5,12,26,.6); color: var(--muted); box-shadow: none; padding: 3px 8px; font-weight: 600; }
+button.rung.on { color: var(--text); }
+button.rung:hover { transform: none; }
+/* verifica del modello */
+.pa-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.cal-row { display: grid; grid-template-columns: 70px 1fr 140px; gap: 8px; align-items: center; margin: 4px 0; }
+.cal-bar { position: relative; height: 16px; background: rgba(5,12,26,.65); border-radius: 6px; overflow: hidden; border: 1px solid var(--line); }
+.cal-bar i { position: absolute; left: 0; top: 0; bottom: 0; }
+.cal-bar i.pred { background: rgba(0,229,255,.25); }
+.cal-bar i.real { background: rgba(57,255,136,.65); top: 5px; bottom: 5px; }
+#lab .row select, #lab .row input { flex: 1; }
+@media (max-width: 560px) { .tabsbar { top: 96px; } .sq { aspect-ratio: auto; } .cal-row { grid-template-columns: 56px 1fr 110px; } }

@@ -36,7 +36,7 @@
           <input type="date" id="date" />
           <input type="search" id="search" placeholder="Cerca squadra…" />
         </div>
-        <div class="picker-actions"><span></span><button id="scan-btn" class="ghost">⚡ Scanner della notte</button></div>
+        <div class="picker-actions"><span></span><span class="pa-btns"><button id="lab-btn" class="ghost">🧪 Verifica modello</button><button id="scan-btn" class="ghost">⚡ Scanner della notte</button></span></div>
         <div id="pass-box" class="row hidden">
           <input type="password" id="pass" placeholder="Password del sito" />
           <button id="pass-save">Entra</button>
@@ -46,10 +46,11 @@
     </section>
     <section id="scanner" class="hidden"></section>
     <section id="analysis" class="hidden"></section>
+    <section id="lab" class="hidden"></section>
   </main>
 
   <aside id="basket" class="drawer hidden"></aside>
 
-  <script type="module" src="nba.js?v=9.2"></script>
+  <script type="module" src="nba.js?v=11.0"></script>
 </body>
 </html>

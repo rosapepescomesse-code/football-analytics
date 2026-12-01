@@ -1,15 +1,17 @@
 // Selezioni + Storico con verifica automatica degli esiti (calcio e NBA).
 // Tutto resta salvato su questo dispositivo (localStorage).
-import { compactFixture, FINISHED } from './analysis.js';
+import { compactFixture, FINISHED } from './fb-data.js';
 import { compactStats, isFinished as nbaFinished } from './nba-analysis.js';
+import { resolveFootball, resolveNba } from './resolve.js';
+import { scoreSet, bucketOf, ODDS_BUCKETS, groupBy } from './value.js';
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt2 = v => Number(v).toFixed(2).replace('.', ',');
 
-// Memoria del telefono: le selezioni, lo storico e le impostazioni non vengono mai cancellati;
+// Memoria del telefono: selezioni, storico, impostazioni, quote inserite e calibrazione non vengono mai cancellate;
 // i dati di cache (statistiche già scaricate) sì, partendo dai più vecchi, quando lo spazio finisce.
-const KEEP = new Set(['fa-basket', 'fa-history', 'fa-settings', 'fa-favs', 'fa-pass']);
+const KEEP = new Set(['fa-basket', 'fa-history', 'fa-settings', 'fa-favs', 'fa-pass', 'fa-uodds', 'fa-calib', 'fa-params', 'fa-lab', 'nba-calib', 'nba-lab']);
 const isCache = k => !KEEP.has(k) && /^(fa-|nba-)/.test(k);
 
 function evict(fraction = 0.3) {
@@ -32,9 +34,7 @@ export const store = {
   set(k, v, ttl) {
     const val = JSON.stringify({ v, exp: ttl ? Date.now() + ttl : 0 });
     for (let attempt = 0; attempt < 6; attempt++) {
-      try { localStorage.setItem(k, val); return true; } catch {
-        if (!evict(attempt < 3 ? 0.3 : 0.6)) break;
-      }
+      try { localStorage.setItem(k, val); return true; } catch { if (!evict(attempt < 3 ? 0.3 : 0.6)) break; }
     }
     return false;
   },
@@ -47,18 +47,30 @@ export const store = {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
       if (!isCache(k)) continue;
-      if (/^fa-fx-|^fa-fx2-|^fa-day-/.test(k)) { drop.push(k); continue; }
+      if (/^fa-fx-|^fa-fx2-|^fa-fx3-|^fa-day-|^fa-day2-|^fa-season-|^fa-odds-|^fa-h2h-|^fa-league-|^nba-g-|^nba-g2-|^nba-stats-|^nba-stats2-/.test(k)) { drop.push(k); continue; }
       try { const o = JSON.parse(localStorage.getItem(k)); if (o && o.exp && o.exp < now) drop.push(k); } catch { drop.push(k); }
     }
     drop.forEach(k => localStorage.removeItem(k));
   } catch { /* niente */ }
 })();
 
+// ---------- Quote Bet365 inserite dall'utente (usate esattamente come inserite) ----------
+const UO = 'fa-uodds';
+export const userOdds = () => store.get(UO) || {};
+export function setUserOdds(key, odds) {
+  const m = userOdds();
+  if (odds > 1) m[key] = { o: Math.round(odds * 100) / 100, t: Date.now() }; else delete m[key];
+  // tengo al massimo 3000 quote (le più vecchie escono)
+  const e = Object.entries(m);
+  if (e.length > 3000) e.sort((a, b) => a[1].t - b[1].t).slice(0, e.length - 3000).forEach(([k]) => delete m[k]);
+  store.set(UO, m);
+}
+
 // ---------- Chiamate al server (comuni) ----------
 export async function callApi(endpoint, path, params = {}) {
   const qs = new URLSearchParams({ path, ...params });
   const pass = store.get('fa-pass');
-  const fresh = path === 'fixtures/lineups' || path === 'injuries';
+  const fresh = path === 'fixtures/lineups' || path === 'injuries' || endpoint === 'nbainjuries';
   const r = await fetch(`/api/${endpoint}?` + qs, { headers: pass ? { 'x-app-pass': pass } : {}, cache: fresh ? 'no-store' : 'default' });
   const q = r.headers.get('x-quota-remaining');
   const qEl = $('#quota');
@@ -76,7 +88,7 @@ export async function callApi(endpoint, path, params = {}) {
 const REG = new Map();
 let onChange = () => {};
 export function register(key, sig, ctx) { REG.set(key, { sig, ctx }); }
-export const labelOf = s => s.type === 'player' ? `${s.player.name} — ${s.market} ${s.k}+` : `${s.label} — ${s.line}`;
+export const labelOf = s => s.type === 'player' ? `${s.player.name} — ${s.market} ${s.line ?? s.k + '+'}` : `${s.label} — ${s.line}`;
 
 const SLIP = 'fa-basket', HIST = 'fa-history';
 const slip = () => (store.get(SLIP) || []).filter(x => x.spec);
@@ -92,9 +104,8 @@ export function toggle(key) {
     const { sig: s, ctx } = r;
     b.push({
       key, sport: ctx.sport, matchId: ctx.matchId, match: ctx.match, date: ctx.date, homeId: ctx.homeId, awayId: ctx.awayId,
-      text: labelOf(s), level: s.level, score: s.score, odds: s.odds, p: s.p,
-      spec: s.type === 'player' ? { type: 'player', pid: s.player.id, mkey: s.mkey, k: s.k }
-        : { type: 'team', metric: s.metric, scope: s.scope, dir: s.dir, k: s.k },
+      text: labelOf(s), level: s.level, p: s.p, fair: s.fair, real: s.odds > 1 ? s.odds : null, family: s.family,
+      spec: s.spec || (s.type === 'player' ? { type: 'player', pid: s.player.id, mkey: s.mkey, k: s.k } : { type: 'team', metric: s.metric, scope: s.scope, dir: s.dir, k: s.k }),
     });
   }
   if (!store.set(SLIP, b)) alert('Memoria del telefono piena: impossibile salvare la selezione.');
@@ -109,7 +120,7 @@ export function initSlip(opts = {}) {
   render();
 }
 
-const pillCls = l => ({ Top: 'top', 'Molto forte': 'mf', Forte: 'f', Buona: 'b' }[l] || 'int');
+const pillCls = l => ({ Top: 'top', Fortissimo: 'top', 'Molto forte': 'mf', Forte: 'f', Medio: 'b', Buona: 'b', 'Da evitare': 'no' }[l] || 'int');
 const STATUS = { attesa: ['⏳', 'In attesa', 'muted'], vinta: ['✅', 'Vinta', 'win'], persa: ['❌', 'Persa', 'loss'], annullata: ['➖', 'Annullata', 'muted'] };
 
 function render() {
@@ -129,7 +140,8 @@ function render() {
   box.querySelectorAll('[data-real]').forEach(inp => inp.addEventListener('change', () => {
     const v = parseFloat(inp.value.replace(',', '.'));
     store.set(SLIP, slip().map(i => i.key === inp.dataset.real ? { ...i, real: v > 1 ? v : null } : i));
-    render();
+    setUserOdds(inp.dataset.real, v > 1 ? v : null);
+    render(); onChange();
   }));
   box.querySelector('#slip-save')?.addEventListener('click', saveToHistory);
   box.querySelector('#slip-clear')?.addEventListener('click', () => { store.set(SLIP, []); render(); onChange(); });
@@ -138,26 +150,31 @@ function render() {
 }
 
 function itemHtml(x, extra) {
-  return `<div class="bitem"><div><div>${x.sport === 'nba' ? '🏀' : '⚽'} ${esc(x.text)} ${x.odds ? `<span class="odds">≈ ${fmt2(x.odds)}</span>` : ''}</div>
-    <div class="small muted">${esc(x.match)} · ${new Date(x.date).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}</div></div>
-    <div class="bside"><span class="pill ${pillCls(x.level)}">${x.level === 'Top' ? '💎 ' : ''}${esc(x.level)}${x.score != null ? ` · ${x.score}` : ''}</span>${extra}</div></div>`;
+  return `<div class="bitem"><div><div>${x.sport === 'nba' ? '🏀' : '⚽'} ${esc(x.text)} ${x.fair ? `<span class="odds" title="quota giusta">${fmt2(x.fair)}</span>` : x.odds ? `<span class="odds">≈ ${fmt2(x.odds)}</span>` : ''}</div>
+    <div class="small muted">${esc(x.match)} · ${new Date(x.date).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}${x.p ? ` · stima ${Math.round(x.p * 100)}%` : ''}</div></div>
+    <div class="bside"><span class="pill ${pillCls(x.level)}">${x.level === 'Top' || x.level === 'Fortissimo' ? '💎 ' : ''}${esc(x.level)}</span>${extra}</div></div>`;
 }
 
 // Quota reale del bookmaker: confronto con la probabilità stimata (valore atteso)
 function evHtml(x) {
   const ev = x.p && x.real ? x.p * x.real - 1 : null;
   const msg = ev == null ? '<span class="muted">Inserisci la quota Bet365 per vedere se conviene</span>'
-    : ev >= 0.03 ? `<span class="win">✅ Valore +${Math.round(ev * 100)}%: la stima dell'app (${Math.round(x.p * 100)}%) supera quella del bookmaker (${Math.round(100 / x.real)}%)</span>`
-    : ev >= -0.03 ? `<span class="muted">➖ Nessun vantaggio (${Math.round(ev * 100)}%)</span>`
-    : `<span class="loss">❌ Sconsigliata (${Math.round(ev * 100)}%): il bookmaker la stima meno probabile dell'app, di solito ha ragione lui</span>`;
+    : ev >= 0.03 ? `<span class="win">✅ Valore +${Math.round(ev * 100)}%: la stima (${Math.round(x.p * 100)}%) supera quella del bookmaker (${Math.round(100 / x.real)}%)</span>`
+      : ev >= -0.03 ? `<span class="muted">➖ Nessun vantaggio (${Math.round(ev * 100)}%)</span>`
+        : `<span class="loss">❌ Sconsigliata (${Math.round(ev * 100)}%): il bookmaker la stima meno probabile, di solito ha ragione lui</span>`;
   return `<div class="small evrow">Quota Bet365 <input class="real-odds" data-real="${esc(x.key)}" inputmode="decimal" placeholder="1,30" value="${x.real ? fmt2(x.real) : ''}" style="width:4.5em"> ${msg}</div>`;
 }
 
 function slipHtml(b) {
   if (!b.length) return '<p class="muted">Nessuna selezione. Aggiungile dalle schede con "+ Selezione".</p>';
-  return b.map(x => itemHtml(x, `<button class="ghost small" data-del="${esc(x.key)}">Rimuovi</button>`) + evHtml(x)).join('') + `
+  let combo = '';
+  if (b.length === 2 && b.every(x => x.real > 1 && x.p)) {
+    const odds = b[0].real * b[1].real, same = b[0].matchId === b[1].matchId;
+    combo = `<div class="small infobox">Doppia: quota ${fmt2(odds)} · ${same ? 'stessa partita: probabilità congiunta da verificare con «Crea scommessa»' : `stima ${Math.round(b[0].p * b[1].p * 100)}% · EV ${Math.round((b[0].p * b[1].p * odds - 1) * 100)}%`}</div>`;
+  }
+  return b.map(x => itemHtml(x, `<button class="ghost small" data-del="${esc(x.key)}">Rimuovi</button>`) + evHtml(x)).join('') + combo + `
     <div class="drawer-actions"><button id="slip-save">💾 Giocata: salva nello storico</button><button class="ghost" id="slip-clear">Svuota</button></div>
-    <p class="muted small">Quando giochi la schedina premi "Salva nello storico": dopo le partite il sito verificherà da solo se le selezioni sono riuscite.</p>`;
+    <p class="muted small">Quando giochi premi "Salva nello storico": dopo le partite il sito verificherà da solo l'esito. Inserisci la quota Bet365 giocata: serve per misurare il rendimento reale per fascia di quota.</p>`;
 }
 
 function saveToHistory() {
@@ -172,15 +189,20 @@ function saveToHistory() {
 function statsHtml(h) {
   const done = h.filter(x => x.status === 'vinta' || x.status === 'persa');
   if (!done.length) return '<p class="muted small">Le statistiche compariranno dopo le prime selezioni verificate.</p>';
-  const rate = l => { const w = l.filter(x => x.status === 'vinta').length; return `${w}/${l.length} · <b>${Math.round(w / l.length * 100)}%</b>`; };
-  const by = (keyFn) => { const m = new Map(); for (const x of done) { const k = keyFn(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return [...m].sort((a, b) => b[1].length - a[1].length); };
-  const mk = x => x.spec.type === 'team' ? 'Mercati di squadra' : x.text.split(' — ')[1].replace(/ \d+\+$/, '');
+  const rows = done.map(x => ({ p: x.p || 0.5, y: x.status === 'vinta' ? 1 : 0, odds: x.real, ts: x.savedAt, level: x.level, family: x.family || (x.spec?.type === 'team' ? 'Mercati di squadra' : x.text.split(' — ')[1]?.replace(/ \d+\+$/, '') || 'altro') }));
+  const all = scoreSet(rows);
+  const rate = l => { const w = l.filter(x => x.y).length; return `${w}/${l.length} · <b>${Math.round(w / l.length * 100)}%</b>`; };
+  const money = sc => (sc.withOdds ? ` · <span class="${sc.profit >= 0 ? 'win' : 'loss'}">${sc.profit >= 0 ? '+' : ''}${fmt2(sc.profit)} u (${Math.round(sc.roi * 100)}%)</span>` : '');
+  const W = { Top: 6, Fortissimo: 6, 'Molto forte': 5, Forte: 4, Medio: 3, Buona: 2, Interessante: 1 };
   return `<div class="hstats">
-    <div class="hrow big"><span>Totale</span><span>${rate(done)}</span></div>
-    ${(() => { const q = done.filter(x => x.real); if (!q.length) return ''; const pl = q.reduce((t, x) => t + (x.status === 'vinta' ? x.real - 1 : -1), 0); return `<div class="hrow"><span>Resa singole (quote Bet365, ${q.length})</span><span class="${pl >= 0 ? 'win' : 'loss'}"><b>${pl >= 0 ? '+' : ''}${fmt2(pl)}</b> unità</span></div>`; })()}
-    ${by(x => x.level).sort((a, b) => ({ Top: 5, 'Molto forte': 4, Forte: 3, Buona: 2 }[b[0]] || 1) - ({ Top: 5, 'Molto forte': 4, Forte: 3, Buona: 2 }[a[0]] || 1)).map(([k, l]) => `<div class="hrow"><span class="pill ${pillCls(k)}">${esc(k)}</span><span>${rate(l)}</span></div>`).join('')}
+    <div class="hrow big"><span>Totale</span><span>${rate(rows)}</span></div>
+    ${all.withOdds ? `<div class="hrow"><span>Rendimento (quote Bet365, ${all.withOdds})</span><span class="${all.profit >= 0 ? 'win' : 'loss'}"><b>${all.profit >= 0 ? '+' : ''}${fmt2(all.profit)}</b> unità · yield ${Math.round(all.roi * 100)}% · drawdown ${fmt2(all.drawdown)}</span></div>` : ''}
+    <div class="hrow"><span>Stima media / esito reale</span><span>${Math.round(all.meanP * 100)}% / ${Math.round(all.hit * 100)}% · Brier ${all.brier.toFixed(3).replace('.', ',')}</span></div>
+    ${[...groupBy(rows, x => x.level)].sort((a, b) => (W[b[0]] || 0) - (W[a[0]] || 0)).map(([k, l]) => `<div class="hrow"><span class="pill ${pillCls(k)}">${esc(k)}</span><span>${rate(l)}${money(scoreSet(l))}</span></div>`).join('')}
+    <div class="hsep">Per fascia di quota giocata</div>
+    ${ODDS_BUCKETS.map(([, , lb]) => [lb, rows.filter(x => x.odds > 1 && bucketOf(x.odds) === lb)]).filter(([, l]) => l.length).map(([lb, l]) => `<div class="hrow"><span>${lb}</span><span>${rate(l)}${money(scoreSet(l))}</span></div>`).join('') || '<div class="small muted">Inserisci le quote Bet365 per vedere il rendimento per fascia.</div>'}
     <div class="hsep">Per mercato</div>
-    ${by(mk).map(([k, l]) => `<div class="hrow"><span>${esc(k)}</span><span>${rate(l)}</span></div>`).join('')}
+    ${[...groupBy(rows, x => x.family)].sort((a, b) => b[1].length - a[1].length).map(([k, l]) => `<div class="hrow"><span>${esc(k)}</span><span>${rate(l)}${money(scoreSet(l))}</span></div>`).join('')}
   </div>`;
 }
 
@@ -194,12 +216,6 @@ function histHtml(h) {
 }
 
 // ---------- Verifica automatica ----------
-const judge = (v, spec, nba) => {
-  if (spec.type === 'player') return v >= spec.k;
-  if (spec.dir === 'over') return nba ? v > spec.k : v >= spec.k;
-  return nba ? v < spec.k : v <= spec.k;
-};
-
 async function verify() {
   const log = $('#verify-log');
   const all = hist();
@@ -208,11 +224,10 @@ async function verify() {
   const groups = new Map();
   for (const x of due) { const k = x.sport + ':' + x.matchId; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
   let n = 0;
-  for (const [k, items] of groups) {
+  for (const [, items] of groups) {
     log.textContent = `Verifico ${++n}/${groups.size}: ${items[0].match}…`;
-    try {
-      if (items[0].sport === 'nba') await verifyNba(items); else await verifyFootball(items);
-    } catch (e) { log.textContent = `Errore su ${items[0].match}: ${e.message}`; }
+    try { if (items[0].sport === 'nba') await verifyNba(items); else await verifyFootball(items); }
+    catch (e) { log.textContent = `Errore su ${items[0].match}: ${e.message}`; }
   }
   const byId = new Map(due.map(x => [x.id, x]));
   store.set(HIST, all.map(x => byId.get(x.id) || x));
@@ -224,30 +239,20 @@ async function verifyFootball(items) {
   const [f] = await callApi('football', 'fixtures', { id: items[0].matchId });
   if (!f || !FINISHED.has(f.fixture.status.short)) return;
   const c = compactFixture(f);
-  const players = Object.values(c.players).flat();
-  // Dati grezzi: API-Football a volte pubblica tiri/falli dei giocatori in ritardo (null).
-  // Un null NON è uno 0: in quel caso la selezione resta in attesa e si riverifica più tardi.
+  // Dati grezzi: API-Football a volte pubblica tiri/falli dei giocatori in ritardo (null). Un null NON è uno 0.
   const RAW = { shots: st => st.shots?.total, sot: st => st.shots?.on, foulsC: st => st.fouls?.committed, foulsD: st => st.fouls?.drawn, offsides: st => st.offsides, ycard: st => st.cards?.yellow };
   const raw = new Map();
   for (const t of f.players || []) for (const p of t.players || []) raw.set(p.player.id, { st: (p.statistics || [])[0] || {}, team: t.team.id });
   const teamHasData = (tid, mkey) => [...raw.values()].some(r => r.team === tid && RAW[mkey](r.st) != null);
   for (const x of items) {
     const s = x.spec;
-    if (s.type === 'player') {
-      const p = players.find(p => p.id === s.pid);
-      if (!p || !p.min) { x.status = 'annullata'; x.actual = 'non ha giocato'; continue; }
+    if (s.type === 'player' && RAW[s.mkey]) {
       const r = raw.get(s.pid);
-      if (r && RAW[s.mkey] && RAW[s.mkey](r.st) == null) {
-        x.actual = teamHasData(r.team, s.mkey) ? 'dato mancante: controlla su Bet365' : 'dati non ancora pubblicati';
-        continue; // resta in attesa
-      }
-      x.actual = p[s.mkey]; x.status = judge(p[s.mkey], s) ? 'vinta' : 'persa';
-    } else {
-      const h = c.teams[x.homeId], a = c.teams[x.awayId];
-      if (!h || !a) { x.status = 'annullata'; x.actual = 'dati mancanti'; continue; }
-      const v = s.scope === 'A' ? h[s.metric] : s.scope === 'B' ? a[s.metric] : (h[s.metric] || 0) + (a[s.metric] || 0);
-      x.actual = v; x.status = judge(v, s) ? 'vinta' : 'persa';
+      if (r && RAW[s.mkey](r.st) == null && s.mkey !== 'ycard') { x.actual = teamHasData(r.team, s.mkey) ? 'dato mancante: controlla su Bet365' : 'dati non ancora pubblicati'; continue; }
     }
+    const out = resolveFootball(s, c, x.homeId, x.awayId);
+    if (out.status === 'attesa') { x.actual = out.actual || null; continue; }
+    x.status = out.status; x.actual = out.actual;
   }
 }
 
@@ -257,16 +262,8 @@ async function verifyNba(items) {
   const needPlayers = items.some(x => x.spec.type === 'player');
   const rows = needPlayers ? compactStats(await callApi('nba', 'players/statistics', { game: items[0].matchId })) : [];
   for (const x of items) {
-    const s = x.spec;
-    if (s.type === 'player') {
-      const p = rows.find(r => r.pid === s.pid);
-      if (!p || !p.min) { x.status = 'annullata'; x.actual = 'non ha giocato'; continue; }
-      const v = s.mkey === 'pra' ? p.points + p.reb + p.ast : p[s.mkey];
-      x.actual = v; x.status = judge(v, s, true) ? 'vinta' : 'persa';
-    } else {
-      const h = Number(g.scores?.home?.points) || 0, a = Number(g.scores?.visitors?.points) || 0;
-      const v = s.scope === 'A' ? h : s.scope === 'B' ? a : h + a;
-      x.actual = v; x.status = judge(v, s, true) ? 'vinta' : 'persa';
-    }
+    const out = resolveNba(x.spec, g, rows);
+    if (out.status === 'attesa') continue;
+    x.status = out.status; x.actual = out.actual;
   }
 }
