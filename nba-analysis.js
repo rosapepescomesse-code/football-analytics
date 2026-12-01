@@ -370,7 +370,10 @@ export function analyzeNba(input) {
   // doppia della partita (correlazioni NBA)
   const cand = [...visible.filter(s => s.kind !== 'valore'), ...teamVis.slice(0, 6)];
   for (const s of cand) { s.matchId = game.id; s.conflictKey = s.type === 'player' ? `p-${s.player.id}-${s.mkey}` : `t-${s.mkt}`; }
-  const double = bestDouble(cand, rhoNba, { sameMatch: true, maxRho: 0.35 });
+  for (const s of top10) { s.matchId = game.id; s.conflictKey = s.type === 'player' ? `p-${s.player.id}-${s.mkey}` : `t-${s.mkt}`; }
+  let double = null;
+  for (let i = 0; i < top10.length && !double; i++) for (let j = i + 1; j < top10.length && !double; j++)
+    double = bestDouble([top10[i], top10[j]], rhoNba, { sameMatch: true, maxRho: 0.6, minFair: 1, maxFair: 99, legMinFair: 1 });
   const provisional = true;
   return {
     version: MODEL_VERSION, names, ids: { A: hId, B: aId }, env, PA, PB, L, ptsA, ptsB, margin, pBlow, players,

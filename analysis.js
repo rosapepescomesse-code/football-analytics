@@ -514,7 +514,11 @@ export function analyzeMatch(input) {
   // ----- doppia della partita -----
   const cand = [...visible.filter(s => s.group !== 'goals' || s.p >= 0.45), ...value].filter((s, i, arr) => arr.findIndex(x => x.key === s.key) === i);
   for (const s of cand) { s.matchId = fixture.fixture.id; s.conflictKey = conflictKey(s); }
-  const double = bestDouble(cand, rhoFb, { sameMatch: true, maxRho: 0.35 });
+  // doppia della partita: le due migliori della classifica che si possono combinare (no stessa giocata, correlazione non eccessiva)
+  for (const s of top10) { s.matchId = fixture.fixture.id; s.conflictKey = conflictKey(s); }
+  let double = null;
+  for (let i = 0; i < top10.length && !double; i++) for (let j = i + 1; j < top10.length && !double; j++)
+    double = bestDouble([top10[i], top10[j]], rhoFb, { sameMatch: true, maxRho: 0.6, minFair: 1, maxFair: 99, legMinFair: 1 });
 
   // ----- tabelle e informazioni sui dati -----
   const table = {};
