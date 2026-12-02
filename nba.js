@@ -216,7 +216,7 @@ function filtered(items, res) {
   const s = getSettings();
   let l = items.filter(x => applyLevel(chosen(x, res).level, s.nbaLevel));
   if (s.market !== 'all' && NBA_MARKETS[s.market]) l = l.filter(x => x.mkey === s.market);
-  const ss = s.sort === 'p' ? (a, b) => chosen(b, res).p - chosen(a, res).p : (a, b) => (levelW(chosen(b, res).level) - levelW(chosen(a, res).level)) || ((chosen(b, res).ev ?? -9) - (chosen(a, res).ev ?? -9)) || chosen(b, res).score - chosen(a, res).score;
+  const ss = s.sort === 'p' ? (a, b) => chosen(b, res).p - chosen(a, res).p : (a, b) => (levelW(chosen(b, res).level) - levelW(chosen(a, res).level)) || (Math.round(chosen(b, res).p * 100) - Math.round(chosen(a, res).p * 100)) || ((chosen(b, res).ev ?? -9) - (chosen(a, res).ev ?? -9));
   return [...l].sort(ss);
 }
 const section = (title, items, empty, note = '', max = 6, res = current.res) => {
@@ -353,7 +353,7 @@ function renderScan(recalc = false) {
   }
   const s = getSettings();
   const rank = all.filter(x => applyLevel(x.s.level, s.nbaLevel) && (s.market === 'all' || !NBA_MARKETS[s.market] || x.s.mkey === s.market))
-    .sort(s.sort === 'p' ? (a, b) => b.s.p - a.s.p : (a, b) => (levelW(b.s.level) - levelW(a.s.level)) || ((b.s.ev ?? -9) - (a.s.ev ?? -9)) || b.s.score - a.s.score);
+    .sort(s.sort === 'p' ? (a, b) => b.s.p - a.s.p : (a, b) => (levelW(b.s.level) - levelW(a.s.level)) || (Math.round(b.s.p * 100) - Math.round(a.s.p * 100)) || ((b.s.ev ?? -9) - (a.s.ev ?? -9)));
   const { shown, more } = limit('scan', rank, 24);
   const out = $('#scan-out');
   out.innerHTML = `

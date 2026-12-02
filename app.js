@@ -505,7 +505,7 @@ function filtered(items) {
   let l = items.filter(x => applyLevel(x.level, s.level));
   if (s.market !== 'all') l = l.filter(x => (x.type === 'goals' ? 'Gol' : x.mkey === 'ycard' ? 'Cartellini' : PRIO_LABEL[x.prio]) === s.market);
   if (s.sort === 'p') l = [...l].sort((a, b) => b.p - a.p);
-  else l = [...l].sort((a, b) => (levelW(b.level) - levelW(a.level)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.score - a.score));
+  else l = [...l].sort((a, b) => (levelW(b.level) - levelW(a.level)) || (Math.round(b.p * 100) - Math.round(a.p * 100)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.rel - a.rel));
   return l;
 }
 const section = (title, items, empty, note = '', max = 6) => {
@@ -528,7 +528,7 @@ function studioTab(res) {
   out.push(`<h3 class="section-title">${icon('podium')}Le migliori ${Math.min(10, res.top10.length) || ''} selezioni</h3>
     <p class="small muted">Massimo 10 segnali per partita, in ordine di classifica. La classe nasce dai dati e dal metodo (es. falli: media ≥ 1,2, avversario diretto che subisce ≥ 1,5, fallo in 2 precedenti su 3); la quota Bet365, se la inserisci, la conferma o la ridimensiona.</p>
     ${top.length ? `<div class="grid">${top.map((x, i) => selCard(x, i)).join('')}</div>` : '<div class="warn">' + icon('info') + '<span>Nessuna selezione solida con i filtri attuali.</span></div>'}`);
-  const cardsTop = (res.cards || []).filter(c => c.level !== 'Da evitare' && c.p >= 0.25).slice(0, 3);
+  const cardsTop = (res.cards || []).filter(c => c.relLabel !== 'bassa' && !c.cons.some(x => x.sev === 'major') && c.p >= 0.25).slice(0, 3);
   if (cardsTop.length) out.push(`<h3 class="section-title">${icon('ycard')}Ammonito</h3><p class="small muted">Valutato a parte, senza classe: probabilità, duello, arbitro e precedenti.</p>
     <div class="grid">${cardsTop.map((c, i) => selCard(c, i, current.fx, '', { noClass: true })).join('')}</div>`);
   if (res.avoid.length) out.push(`<h3 class="section-title">${icon('ban')}Sembrano sicure, ma da evitare</h3><p class="small muted">Frequenze alte nelle ultime partite, ma il motore ha trovato contraddizioni o valore negativo.</p>
@@ -755,7 +755,7 @@ function renderScan(recalc = false) {
   const byMatch = l => (scanMatch === 'all' ? l : l.filter(x => String(x.fx.fixture.id) === scanMatch));
   let rank = byMatch(all).filter(x => applyLevel(x.s.level, s.level));
   if (s.market !== 'all') rank = rank.filter(x => (x.s.type === 'goals' ? 'Gol' : x.s.mkey === 'ycard' ? 'Cartellini' : PRIO_LABEL[x.s.prio]) === s.market);
-  rank.sort(s.sort === 'p' ? (a, b) => b.s.p - a.s.p : (a, b) => (levelW(b.s.level) - levelW(a.s.level)) || ((b.s.ev ?? -9) - (a.s.ev ?? -9)) || b.s.score - a.s.score);
+  rank.sort(s.sort === 'p' ? (a, b) => b.s.p - a.s.p : (a, b) => (levelW(b.s.level) - levelW(a.s.level)) || (Math.round(b.s.p * 100) - Math.round(a.s.p * 100)) || ((b.s.ev ?? -9) - (a.s.ev ?? -9)));
   const { shown, more } = limit('scan', rank, 60);
   const out = $('#scan-out');
   const applied = scan.items.filter(it => LINEUPS.has(it.fx.fixture.id)).length;
@@ -767,7 +767,7 @@ function renderScan(recalc = false) {
       ${rows.map(r => `<tr><td style="text-align:left">${esc(r.tag)}</td><td><b>${pct(r.g.g.btts)}</b><div class="small muted">${f2(1 / r.g.g.btts)}</div></td><td><b>${pct(r.g.g.noBtts)}</b><div class="small muted">${f2(1 / r.g.g.noBtts)}</div></td><td>${pct(r.g.g.homeScores)}</td><td>${pct(r.g.g.awayScores)}</td><td>${fmt(r.g.lA)} – ${fmt(r.g.lB)}</td><td>${pill(r.g.sels[0].level, r.g.sels[0].pending)} ${pill(r.g.sels[1].level, r.g.sels[1].pending)}</td></tr>`).join('')}</table></div>
       <div class="grid">${byMatch(goalsRows).flatMap(r => r.res.goals.sels.slice(0, 2).filter(x => applyLevel(x.level, s.level)).map(x => ({ x, r }))).sort((a, b) => (b.x.ev ?? -9) - (a.x.ev ?? -9) || b.x.p - a.x.p).slice(0, 12).map(({ x, r }, i) => selCard(x, i, r.fx, r.tag)).join('')}</div>`;
   } else if (scanTab === 'cards') {
-    const l = byMatch(cardRows).filter(x => applyLevel(x.s.level, s.level)).sort(s.sort === 'p' ? (a, b) => b.s.p - a.s.p : (a, b) => ((b.s.ev ?? -9) - (a.s.ev ?? -9)) || b.s.p - a.s.p);
+    const l = byMatch(cardRows).filter(x => x.s.relLabel !== 'bassa' && !x.s.cons.some(c => c.sev === 'major')).sort((a, b) => b.s.p - a.s.p);
     body = l.length ? `<div class="grid">${l.slice(0, 18).map((x, i) => selCard(x.s, i, x.fx, x.tag, { noClass: true })).join('')}</div>` : '<p class="muted">Nessun giocatore con dati sufficienti.</p>';
   } else if (scanTab === 'streaks') {
     const l = byMatch(streakRows).sort((a, b) => a.e.pDrought - b.e.pDrought);

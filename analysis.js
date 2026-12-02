@@ -202,7 +202,8 @@ function finalize(sel, ctx) {
   sel.score = sel.ev != null ? Math.round(clamp(55 + 320 * sel.ev + mBonus, 0, 100)) : Math.round(clamp(100 * (0.55 * sel.p + 0.45 * sel.rel) - 6 * minors + mBonus, 0, 100));
   return sel;
 }
-const better = (a, b) => (levelW(b.level) - levelW(a.level)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.score - a.score);
+// classifica: prima la classe, poi a parità di classe la probabilità più alta (a pari probabilità: valore, poi affidabilità)
+const better = (a, b) => (levelW(b.level) - levelW(a.level)) || (Math.round(b.p * 100) - Math.round(a.p * 100)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.rel - a.rel);
 
 // Scegli la linea da mostrare: con quote → valore atteso più alto; senza → la più probabile che paga almeno la quota giusta minima
 // Linea proposta: nella fascia di quota giusta [minFair, MAX_FAIR] (default 1,50–2,20), la più probabile.
@@ -524,6 +525,9 @@ export function analyzeMatch(input) {
     sel.text = `${c.reasons[0]}. ${c.mainText} Probabilità ${pct(sel.p)} (intervallo ${pct(sel.pLow)}–${pct(sel.pHigh)}) · score di rischio ${c.score}/100.`;
     return sel;
   });
+  // ammonito: dal più probabile; a 2 punti di differenza o meno passa avanti chi ha l'affidabilità più alta
+  const RELW = { alta: 2, media: 1, bassa: 0 };
+  cards.sort((x, y) => (Math.abs(x.p - y.p) <= 0.02 ? (RELW[y.relLabel] - RELW[x.relLabel]) || (y.p - x.p) : y.p - x.p));
   // l'ammonito è una sezione a parte (senza classe): non entra nella classifica dei segnali
 
   // === Ritardi statistici ===

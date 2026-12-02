@@ -365,7 +365,7 @@ export function analyzeNba(input) {
   const visible = shown.filter(s => s.level !== NB.NO && !s.longshot);
   const byMarket = {};
   for (const s of visible) (byMarket[s.mkey] ||= []).push(s);
-  const order = (a, b) => (levelW(b.level) - levelW(a.level)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.score - a.score);
+  const order = (a, b) => (levelW(b.level) - levelW(a.level)) || (Math.round(b.p * 100) - Math.round(a.p * 100)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.rel - a.rel);
   for (const k of Object.keys(byMarket)) byMarket[k].sort(order);
   const best = [...visible, ...teamSels].filter(s => levelW(s.level) >= 4).sort(order);
   const avoid = sels.filter(s => s.hidden || s.level === NB.NO).sort((a, b) => b.p - a.p).slice(0, 10);
