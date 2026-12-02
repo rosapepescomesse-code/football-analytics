@@ -418,6 +418,9 @@ h3.section-title + p.small { margin-top: -4px; }
 @keyframes beam { to { --ang: 360deg; } }
 .fx-layer { display: none; }
 
+/* contesto della giocata */
+.ctx { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.45; color: #C9D3E3; padding: 9px 11px; border-radius: 10px; background: rgba(var(--e-rgb), .07); border-left: 2px solid var(--electric-2); }
+.ctx .i { color: var(--electric-2); margin-top: 2px; width: 14px; height: 14px; }
 /* metodo di studio */
 .method { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .mlabel { font-size: 12px; font-weight: 640; color: var(--muted); margin-right: 2px; }
@@ -667,7 +670,8 @@ tbody tr:hover td, tr:hover td { background: rgba(var(--e-rgb), .05); }
   .slip-btn .lbl { display: none; }
   .slip-btn { padding: 6px 7px 6px 9px; gap: 5px; }
   .chip.net { padding: 7px 10px; }
-  .icon-btn { width: 36px; height: 36px; }
+  .icon-btn { width: 34px; height: 34px; }
+  .topbar-right { gap: 5px; }
   main { padding: 16px 12px 70px; }
   .hero { padding: 18px 16px; }
   .hero-head h1 { font-size: 23px; }
@@ -709,3 +713,4 @@ tbody tr:hover td, tr:hover td { background: rgba(var(--e-rgb), .05); }
   .sp-edge { stroke-dashoffset: 0; } .sp-node, .sp-sig { transform: none; }
 }
 @media (max-aspect-ratio: 1/1) { .sp-horizon { top: 82%; } .sp-core { margin-top: -18vh; } }
+@media (max-width: 430px) { .wm { display: none; } .topbar { gap: 6px; } .sport-nav a { padding: 7px 8px; } .topbar { overflow: hidden; } }

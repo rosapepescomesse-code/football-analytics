@@ -107,7 +107,8 @@ async function ping(id, url) {
     const ms = Math.round(performance.now() - t);
     let body = null;
     try { body = await r.json(); } catch { body = null; }
-    if (r.status === 401) svc[id] = { state: 'warn', ms, msg: 'password del sito richiesta' };
+    if (r.status === 503 && id === 'b365') svc[id] = { state: 'warn', ms, msg: 'non collegato: aggiungi APIFY_TOKEN su Vercel' };
+    else if (r.status === 401) svc[id] = { state: 'warn', ms, msg: 'password del sito richiesta' };
     else if (!r.ok) svc[id] = { state: 'bad', ms, msg: body?.error || `errore ${r.status}` };
     else {
       const e = body?.errors;
@@ -126,6 +127,7 @@ const SERVICES = [
   ['nba', 'API-NBA', 'partite e statistiche NBA', '/api/nba?path=status'],
   ['elo', 'ClubElo', 'forza dei club europei', '/api/elo?path=elo'],
   ['espn', 'ESPN', 'injury report NBA', '/api/nbainjuries?path=injuries'],
+  ['b365', 'Bet365 (Apify)', 'linee e quote reali di tiri, falli, corner e giocatori', '/api/bet365?path=status'],
 ];
 function detailOf(id, s) {
   if (!s) return ['', 'da verificare'];
@@ -218,6 +220,22 @@ async function openSystem() {
   navigator.storage?.estimate?.().then(e => { const el = $('#sys-quota'); if (el && e?.usage != null) el.textContent = `${mb(e.usage)}${e.quota ? ` su ${mb(e.quota)}` : ''}`; }).catch(() => {});
 }
 
+// ---------- Guida rapida ----------
+function openHelp() {
+  const nba = CFG.sport === 'nba';
+  openModal(`<div class="sys">
+    <div class="sys-id">${markSvg()}<div><h2>COME FUNZIONA</h2><p>Guida rapida a BetLab Intelligence</p></div></div>
+    <div class="sys-sec"><h4><span>${icon('search')}1 · Scegli la partita</span></h4><p class="small muted">Scegli ${nba ? 'la notte' : 'il giorno'}, cerca la squadra e tocca la partita. In alto passi da Calcio a NBA. ${nba ? '' : 'La stella accanto a un campionato lo mette tra i preferiti.'}</p></div>
+    <div class="sys-sec"><h4><span>${icon('podium')}2 · Leggi lo studio</span></h4><p class="small muted">Vedi al massimo 10 segnali, in ordine di classifica. Su ogni scheda trovi la linea, la probabilità, la quota giusta e il contesto della partita. ${nba ? '' : 'Trovi anche i criteri del metodo: ✓ rispettato, ✗ no.'} La banda mostra la stima (punto), l'incertezza (fascia) e la quota Bet365 (linea arancio): se il punto supera la linea c'è valore.</p></div>
+    <div class="sys-sec"><h4><span>${icon('gem')}3 · Le classi</span></h4><p class="small muted"><b>${nba ? 'Fortissimo' : 'Top'}</b> e <b>Forte</b>: dati e conferme concordano. <b>${nba ? 'Medio / Interessante' : 'Interessante'}</b>: da valutare. <b>Da evitare</b>: contraddizioni o quota senza valore. Le quote oltre 2,50 sono in fondo, senza classe${nba ? '' : ', come l\'ammonito'}.</p></div>
+    <div class="sys-sec"><h4><span>${icon('trend')}4 · La quota Bet365</span></h4><p class="small muted">Se il collegamento Bet365 è attivo, l'app usa le linee e le quote vere e scarta quelle troppo basse o senza vantaggio. Se non è attivo, inserisci tu la quota nella scheda: conviene giocare solo sopra la quota indicata ("conviene sopra…").</p></div>
+    <div class="sys-sec"><h4><span>${icon('link')}5 · Doppia, scanner e selezioni</span></h4><p class="small muted"><b>Doppia della partita</b>: le prime due della classifica combinate. <b>Scanner</b>: studia tutte le partite ${nba ? 'della notte' : 'di un campionato'} e crea la classifica generale. <b>+ Selezione</b> aggiunge una giocata al tasto Selezioni; da lì la salvi nello storico quando giochi.</p></div>
+    <div class="sys-sec"><h4><span>${icon('refresh')}6 · Storico e verifica</span></h4><p class="small muted">Nello <b>Storico</b> premi "Verifica esiti" per vedere quali giocate sono entrate. Con "Trasferisci" porti lo storico dal telefono al PC e viceversa. "Verifica modello" (pagina iniziale) mostra quanto escono davvero le giocate per classe e per fascia di quota.</p></div>
+    <div class="sys-sec"><h4><span>${icon('chip')}7 · Sistema</span></h4><p class="small muted">Il pallino in alto è verde se sei online, giallo se c'è un errore o restano poche richieste API, rosso se sei offline. Il tasto chip apre lo stato dei servizi, la versione e gli aggiornamenti.</p></div>
+    <p class="small faint" style="margin-top:12px">Le probabilità sono stime: nessuna giocata è sicura. Gioca responsabilmente.</p>
+  </div>`, 'sysmodal');
+}
+
 // ---------- Avvio ----------
 export function initShell(cfg) {
   CFG = { ...CFG, ...cfg };
@@ -228,6 +246,7 @@ export function initShell(cfg) {
   addEventListener('betlab:net', renderChip);
   addEventListener('online', renderChip); addEventListener('offline', renderChip);
   const sys = $('#sys-btn'); if (sys) sys.onclick = openSystem;
+  const help = $('#help-btn'); if (help) help.onclick = openHelp;
   const chip = $('#net-chip'); if (chip) chip.onclick = openSystem;
   const brand = $('#home-link');
   brand?.addEventListener?.('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); brand.click?.(); } });

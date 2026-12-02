@@ -3,6 +3,7 @@
 // assenze dei compagni (solo se dimostrate dai dati con/senza) e rischio di partita a senso unico.
 // Distribuzione dei risultati con simulazione Monte Carlo (tentativi binomiale negativa, canestri binomiali).
 // Solo OVER per i giocatori. La classe dipende dal valore atteso alla quota Bet365 inserita.
+import { samePlayer } from './book365-match.js';
 import { clamp, meanOf, sdOf, medianOf, Phi } from './prob.js';
 import { teamGameTotals, teamProfile, leagueBase, gameEnvironment, playerRates, roleBase, simulatePlayer, probAtLeast, distStats, hashSeed } from './nba-model.js';
 import { calibrate, priceInfo, classifyNba, relLabel, NB, levelW, bestDouble } from './value.js';
@@ -90,7 +91,7 @@ export function injuriesFor(list, teamName) {
 // ---------- Analisi completa ----------
 export function analyzeNba(input) {
   const { game, homeGames = [], awayGames = [], homeStats = [], awayStats = [], homeOppRows = [], awayOppRows = [], homeSeasonGames = [], awaySeasonGames = [],
-    injuries = null, userOdds = null, calib = null, minOdds = 1.25, now = Date.now() } = input;
+    injuries = null, userOdds = null, calib = null, minOdds = 1.5, bookLines = null, now = Date.now() } = input;
   const hId = game.teams.home.id, aId = game.teams.visitors.id;
   const names = { A: game.teams.home.name, B: game.teams.visitors.name };
   const warnings = [], info = [];
@@ -262,7 +263,9 @@ export function analyzeNba(input) {
       const d = pl.dist[mk], st = pl.stats[mk];
       if (!d || st.mean < 0.4) continue;
       const lines = [];
-      for (const k of def.lines) {
+      const bookP = (bookLines || []).filter(x => x.mkey === mk && samePlayer(x.player, pl.name));
+      for (const k of bookP.length ? [...new Set(bookP.map(x => x.k))] : def.lines) {
+        const bp = bookP.find(x => x.k === k);
         const raw = probAtLeast(d, k);
         if (raw < 0.12 || raw > 0.97) continue;
         const p = calibrate(raw, fam(mk), calib), lo = calibrate(probAtLeast(pl.distLo[mk], k), fam(mk), calib), hi = calibrate(probAtLeast(pl.distHi[mk], k), fam(mk), calib);
@@ -298,7 +301,7 @@ export function analyzeNba(input) {
         if (h2h.length >= 2 && h2h.every(v => v < k)) cons.push({ sev: 'minor', text: `contro questo avversario: ${h2h.join(' · ')} (peso limitato)` });
         const relBase = clamp(0.3 * Math.min(1, pl.rates.minW / 1500) + 0.25 * (1 - Math.min(1, pl.cvMin)) + 0.2 * (pl.status ? pl.status.pPlay : 1) + 0.15 * fullOpp + 0.1 * (pl.prevN ? 1 : 0.6), 0, 1);
         const sel = {
-          type: 'player', group: 'player', family: fam(mk), mkey: mk, k, line: `${k}+`, market: def.label, side: pl.side,
+          type: 'player', group: 'player', family: fam(mk), mkey: mk, k, apiOdds: bp?.over, line: bp ? `Over ${String(bp.line).replace('.', ',')}` : `${k}+`, market: def.label, side: pl.side,
           player: { id: pl.pid, name: pl.name }, team: pl.team, role: pl.role, p, pLow: Math.min(lo, p), pHigh: Math.max(hi, p), pModel: raw,
           proj: st.mean, median: st.median, sd: st.sd, p10: st.p10, p90: st.p90, mins: pl.mins, win: { h5, n5: Math.min(5, vals.length), h10, n10: Math.min(10, vals.length), h15, n15: vals.length },
           seasonAvg: meanOf(pl.last.map(r => nbaStat(r, mk))), avg5: meanOf(vals.slice(0, 5)), avg10: meanOf(vals.slice(0, 10)),
@@ -312,8 +315,11 @@ export function analyzeNba(input) {
       for (const l of lines) l.ladder = lines.map(x => ({ k: x.k, line: x.line, p: x.p, fair: x.fair, level: x.level, ev: x.ev }));
       linesByPM[`${pl.pid}|${mk}`] = lines;
       const ok = lines.filter(l => l.level !== NB.NO);
-      const withOdds = ok.filter(l => l.ev != null).sort((a, b) => b.ev - a.ev);
-      const best = withOdds[0] || ok.filter(l => l.p >= 0.6 && l.fair >= minOdds).sort((a, b) => b.k - a.k)[0] || null;
+      const inBand = ok.filter(l => l.fair >= minOdds && l.fair <= 2.2);
+      const withOdds = inBand.filter(l => l.ev != null && l.ev > 0).sort((a, b) => b.ev - a.ev);
+      const priced = ok.filter(l => l.apiOdds > 1);
+      const best = priced.length ? (priced.filter(l => l.apiOdds >= minOdds && l.apiOdds <= 2.6 && l.ev > 0.02).sort((a, b) => b.ev - a.ev)[0] || null)
+        : withOdds[0] || inBand.filter(l => l.p >= 0.45).sort((a, b) => b.p - a.p)[0] || null;
       if (best) sels.push(best);
       const alt = ok.filter(l => l !== best && l.fair >= 1.6 && l.fair <= 3.2 && (!best || l.k > best.k)).sort((a, b) => ((b.ev ?? -9) - (a.ev ?? -9)) || a.k - b.k)[0];
       if (alt) sels.push({ ...alt, kind: 'valore' });
@@ -366,7 +372,7 @@ export function analyzeNba(input) {
   const teamVis = teamSels.filter(s => s.level !== NB.NO && !s.longshot && s.p >= 0.5).sort(order);
   // al massimo 2 Fortissimo per partita e 10 segnali in classifica
   [...visible, ...teamVis].filter(s => s.level === NB.XX).sort(order).slice(2).forEach(s => { s.level = NB.F; s.why = 'già due Fortissimo in questa partita'; });
-  const top10 = [...visible, ...teamVis.slice(0, 3)].sort(order).slice(0, 10);
+  const top10 = [...visible, ...teamVis.slice(0, 3)].filter(s => s.fair >= minOdds - 0.005 || (s.ev != null && s.ev > 0.03)).sort(order).slice(0, 10);
   // doppia della partita (correlazioni NBA)
   const cand = [...visible.filter(s => s.kind !== 'valore'), ...teamVis.slice(0, 6)];
   for (const s of cand) { s.matchId = game.id; s.conflictKey = s.type === 'player' ? `p-${s.player.id}-${s.mkey}` : `t-${s.mkt}`; }
@@ -388,7 +394,7 @@ export function analyzeNba(input) {
 function finalizeNba(sel, userOdds) {
   sel.key = sigKey(sel);
   const u = userOdds?.get?.(sel.key);
-  sel.odds = u > 1 ? u : null; sel.oddsSrc = u > 1 ? 'utente' : null;
+  sel.odds = u > 1 ? u : sel.apiOdds > 1 ? sel.apiOdds : null; sel.oddsSrc = u > 1 ? 'utente' : sel.apiOdds > 1 ? 'Bet365' : null;
   sel.pQ = clamp(sel.p - 0.53 * (sel.p - Math.min(sel.p, sel.pLow)), 0.001, 0.999);
   Object.assign(sel, priceInfo({ p: sel.p, pLow: sel.pQ, odds: sel.odds }));
   sel.targetForte = Math.max(1.04 / sel.p, 0.98 / sel.pQ); sel.targetTop = Math.max(1.08 / sel.p, 1.02 / sel.pQ); // soglie delle classi NBA

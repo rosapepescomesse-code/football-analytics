@@ -79,8 +79,9 @@ export function classifyFb({ p, ev, evLow, rel, cons = [], fair, method = null, 
   if (fair > LONGSHOT) return { level: FB.INT, why: 'quota alta (oltre 2,50): mostrata a parte, non viene classificata Forte o Top', longshot: true, pending: ev == null };
   const r = rate(win), m = method ? method.score : null;
   let lv = FB.INT, why = 'probabilità o conferme non sufficienti per Forte';
-  if (p >= 0.66 && rel >= 0.66 && minor === 0 && (m == null ? p >= 0.72 && r != null && r >= 0.8 : m >= 3) && (r == null || r >= 0.6)) { lv = FB.TOP; why = null; }
-  else if (p >= 0.58 && rel >= 0.55 && minor <= 1 && (m == null ? (r == null ? p >= 0.6 : r >= 0.7) : m >= 3 || (m === 2 && p >= 0.68 && rel >= 0.62)) && (r == null || r >= 0.5)) { lv = FB.F; why = null; }
+  // soglie pensate per quote giuste 1,50–2,20 (probabilità 45–67%): conta la conferma dei dati, non la probabilità altissima
+  if (p >= 0.57 && rel >= 0.66 && minor === 0 && (m == null ? r != null && r >= 0.7 : m >= 3) && (r == null || r >= 0.55)) { lv = FB.TOP; why = null; }
+  else if (p >= 0.5 && rel >= 0.55 && minor <= 1 && (m == null ? (r == null ? p >= 0.55 : r >= 0.6) : m >= 3 || (m === 2 && p >= 0.56 && rel >= 0.62)) && (r == null || r >= 0.45)) { lv = FB.F; why = null; }
   else if (m != null && m < 2) why = `metodo: ${m}/3 criteri rispettati`;
   if (ev != null) {
     if (ev < 0.01 && lv !== FB.INT) { lv = FB.INT; why = 'la quota Bet365 paga meno della quota giusta: nessun vantaggio'; }
@@ -99,9 +100,9 @@ export function classifyNba({ p, ev, evLow, rel, cons = [], agree = 0, fair, win
   if (fair > LONGSHOT) return { level: NB.INT, why: 'quota alta (oltre 2,50): mostrata a parte, non viene classificata', longshot: true, pending: ev == null };
   const r = rate(win);
   let lv = NB.INT, why = 'probabilità o conferme non sufficienti';
-  if (p >= 0.68 && rel >= 0.7 && agree >= 3 && minor === 0 && (r == null || r >= 0.7)) { lv = NB.XX; why = null; }
-  else if (p >= 0.6 && rel >= 0.58 && minor <= 1 && (r == null || r >= 0.6)) { lv = NB.F; why = null; }
-  else if (p >= 0.55 && rel >= 0.45 && (r == null || r >= 0.5)) { lv = NB.M; why = null; }
+  if (p >= 0.58 && rel >= 0.7 && agree >= 3 && minor === 0 && (r == null || r >= 0.6)) { lv = NB.XX; why = null; }
+  else if (p >= 0.52 && rel >= 0.62 && agree >= 2 && minor <= 1 && (r == null || r >= 0.55)) { lv = NB.F; why = null; }
+  else if (p >= 0.47 && rel >= 0.45 && (r == null || r >= 0.4)) { lv = NB.M; why = null; }
   if (ev != null) {
     if (ev < 0.01 && levelW(lv) > levelW(NB.M)) { lv = NB.M; why = 'la quota inserita paga poco rispetto alla quota giusta'; }
     else if (ev >= 0.08 && evLow >= 0.02 && lv === NB.F && rel >= 0.72 && minor === 0) { lv = NB.XX; why = null; }

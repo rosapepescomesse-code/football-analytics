@@ -1,6 +1,7 @@
 import { analyzeMatch, parseOdds, compactFixture, gridFromLineups, FINISHED, TEAM_METRICS, sigKey, PLAYER_MARKETS, slimFixture, PRIO_LABEL, MODEL_VERSION, rhoFb } from './analysis.js';
 import { limit, resetExpanded, getSettings, saveSettings, terminal, countUp, num, bars, openModal, closeModal, gamesTable, fxLayer, motion, applyLevel, pill, pillClass, factorList, oddsBox, levelSeg, bindMore, icon, probGauge, methodChips, longPill } from './ui.js';
 import { initShell, readyEvent } from './shell.js';
+import { bet365Football } from './book365.js';
 import { store, callApi, register, inSlip, toggle, initSlip, labelOf, userOdds, setUserOdds } from './slip.js';
 import { bestDouble, levelW } from './value.js';
 import { logPreds } from './predlog.js';
@@ -150,6 +151,15 @@ async function fetchOdds(fx) {
   if (c) return c.o;
   let o = null;
   try { o = parseOdds(await api('odds', { fixture: fx.fixture.id, bookmaker: 8 })); } catch { o = null; }
+  // quote Bet365 complete (tiri, falli, corner, giocatori) dal servizio dedicato, se configurato
+  try {
+    const b = await bet365Football(fx);
+    if (b) {
+      o ||= { book: 'Bet365', x12: null, ou: {}, btts: null, booking: {} };
+      for (const [m, sc] of Object.entries(b.ou)) o.ou[m] = { ...(o.ou[m] || {}), ...sc };
+      o.players = b.players; o.live365 = true;
+    }
+  } catch (e) { if (o) o.b365err = e.message; }
   store.set(k, { o }, 30 * 60e3);
   return o;
 }
@@ -453,6 +463,7 @@ function selCard(s, i = 0, fx = current.fx, tag = '', opts = {}) {
         <div class="who"><b>${esc(titleOf(s))}${s.type === 'player' ? ` <span class="info" title="Tocca per le ultime partite">${icon('info')}</span>` : ''}</b><span class="muted small">${esc(subOf(s))}</span></div>${opts.noClass ? '<span class="pill card">Ammonito</span>' : s.longshot ? longPill() : pill(s.level, s.pending)}</div>
       <div class="line">${esc(lineOf(s))} <span class="fair" title="Quota giusta = 1 / probabilità">${f2(s.fair)}</span></div>
       <div class="probrow"><span><b>${pct(s.p)}</b> probabilità</span><span class="muted">intervallo ${pct(s.pLow)}–${pct(s.pHigh)}</span><span class="rel rel-${s.relLabel}">affidabilità ${s.relLabel}</span></div>
+      ${s.context ? `<div class="ctx">${icon('info')}<span>${esc(s.context)}</span></div>` : ''}
       ${probGauge(s)}
       ${methodChips(s)}
       ${oddsBox(s, key, opts)}
@@ -667,7 +678,7 @@ function bindCards(root, rerender) {
   }));
   bindMore(root, () => rerender(false));
   const inp = root.querySelector('#min-odds');
-  if (inp) inp.addEventListener('change', () => { saveSettings({ minFair: Math.min(3, Math.max(1.01, parseFloat(String(inp.value).replace(',', '.')) || 1.3)) }); rerender(true); });
+  if (inp) inp.addEventListener('change', () => { saveSettings({ minFair2: Math.min(2.2, Math.max(1.01, parseFloat(String(inp.value).replace(',', '.')) || 1.5)) }); rerender(true); });
   root.querySelectorAll('[data-lvl]').forEach(b => b.addEventListener('click', () => { saveSettings({ level: b.dataset.lvl }); rerender(false); }));
   root.querySelectorAll('[data-sort]').forEach(b => b.addEventListener('click', () => { saveSettings({ sort: b.dataset.sort }); rerender(false); }));
   const sel = root.querySelector('#mkt-filter');

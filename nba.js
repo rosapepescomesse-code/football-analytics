@@ -1,6 +1,7 @@
 import { analyzeNba, compactStats, isFinished, sigKey, NBA_MARKETS, MODEL_VERSION, rhoNba } from './nba-analysis.js';
 import { limit, resetExpanded, getSettings, saveSettings, terminal, countUp, bars, openModal, gamesTable, fxLayer, motion, applyLevel, pill, pillClass, factorList, oddsBox, levelSeg, bindMore, icon, probGauge, longPill } from './ui.js';
 import { initShell, readyEvent } from './shell.js';
+import { bet365Nba } from './book365.js';
 import { store, callApi, register, inSlip, toggle, initSlip, labelOf, userOdds, setUserOdds } from './slip.js';
 import { bestDouble, levelW } from './value.js';
 import { logPreds } from './predlog.js';
@@ -106,7 +107,9 @@ async function loadData(g, log = () => {}) {
   const awayOppRows = await boxScores(a.games.slice(0, 10), log);
   log('injury report (ESPN)…');
   const injuries = await fetchInjuries();
-  return { game: g, homeGames: h.games, awayGames: a.games, homeSeasonGames: h.seasonGames, awaySeasonGames: a.seasonGames, homeStats: h.stats, awayStats: a.stats, homeOppRows, awayOppRows, injuries };
+  let bookLines = null;
+  try { log('quote Bet365 dei giocatori…'); bookLines = await bet365Nba(g); } catch { bookLines = null; }
+  return { bookLines, game: g, homeGames: h.games, awayGames: a.games, homeSeasonGames: h.seasonGames, awaySeasonGames: a.seasonGames, homeStats: h.stats, awayStats: a.stats, homeOppRows, awayOppRows, injuries };
 }
 
 // ---------- Studio ----------
@@ -305,7 +308,7 @@ function bindCards(root, rerender) {
   root.querySelectorAll('[data-okey]').forEach(inp => inp.addEventListener('change', () => { const v = parseFloat(String(inp.value).replace(',', '.')); setUserOdds(inp.dataset.okey, v > 1.001 ? v : null); rerender(true); }));
   bindMore(root, () => rerender(false));
   const inp = root.querySelector('#min-odds');
-  if (inp) inp.addEventListener('change', () => { saveSettings({ minOdds: Math.min(3, Math.max(1.01, parseFloat(String(inp.value).replace(',', '.')) || 1.25)) }); rerender(true); });
+  if (inp) inp.addEventListener('change', () => { saveSettings({ minOdds2: Math.min(2.2, Math.max(1.01, parseFloat(String(inp.value).replace(',', '.')) || 1.5)) }); rerender(true); });
   root.querySelectorAll('[data-lvl]').forEach(b => b.addEventListener('click', () => { saveSettings({ nbaLevel: b.dataset.lvl }); rerender(false); }));
   root.querySelectorAll('[data-sort]').forEach(b => b.addEventListener('click', () => { saveSettings({ sort: b.dataset.sort }); rerender(false); }));
   const sel = root.querySelector('#mkt-filter');

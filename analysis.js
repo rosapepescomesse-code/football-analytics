@@ -16,6 +16,7 @@ import { METRICS, mergeParams, teamSample, teamMetricModel, blendMarket, linePro
 import { PLAYER_MARKETS, projectPlayers, playerLineProb, squad, zoneBaselines, realDuels } from './fb-players.js';
 import { cardsModule } from './fb-cards.js';
 import { streaksModule } from './fb-streaks.js';
+import { samePlayer } from './book365-match.js';
 import { calibrate, priceInfo, classifyFb, relLabel, FB, LEVEL_W, levelW, bestDouble, LONGSHOT } from './value.js';
 import { clamp, meanOf, nbAtLeast, nbMedian } from './prob.js';
 
@@ -102,6 +103,37 @@ const ouOdds = (pairs, dir, k) => {
   return p ? { odds: dir === 'over' ? p.over : p.under, other: dir === 'over' ? p.under : p.over } : null;
 };
 
+// ---------- Linee realistiche (quelle che Bet365 propone davvero) ----------
+// Tiri partita 19,5–29,5 (fino a 35,5 con dislivello enorme) · tiri squadra 5,5 (molto sfavorita) – 22,5 (super favorita)
+// Falli squadra 8,5–15,5 · falli partita 18,5–29,5. delta = vantaggio Elo con il campo (per 'T' il valore assoluto).
+function lineBounds(m, sc, delta) {
+  const d = delta ?? 0;
+  if (m === 'shots') {
+    if (sc === 'T') return [19.5, d >= 300 ? 35.5 : 29.5];
+    return [d <= -250 ? 5.5 : d <= -100 ? 6.5 : 8.5, d >= 250 ? 22.5 : d >= 100 ? 19.5 : 17.5];
+  }
+  if (m === 'fouls') return sc === 'T' ? [18.5, 29.5] : [8.5, 15.5];
+  return [-Infinity, Infinity];
+}
+
+// ---------- Contesto della giocata: perché ha senso in QUESTA partita ----------
+const METRIC_WORD = { shots: 'tiri', sot: 'tiri in porta', corners: 'corner', fouls: 'falli', offsides: 'fuorigioco', cards: 'cartellini' };
+function teamContext({ m, sc, dir, L, mu, delta, names, hv, ref }) {
+  const w = METRIC_WORD[m] || m;
+  const parts = [];
+  if (delta != null) {
+    const fav = sc === 'T' ? (delta >= 0 ? names.A : names.B) : (delta >= 0 ? names[sc] : null);
+    const a = Math.abs(Math.round(delta));
+    if (sc === 'T') parts.push(a >= 300 ? `Partita a senso unico: ${fav} nettamente superiore (+${a} Elo con il campo).` : a >= 120 ? `${fav} favorita (+${a} Elo con il campo).` : 'Partita equilibrata.');
+    else parts.push(delta >= 300 ? `${names[sc]} super favorita (+${a} Elo): tende a tenere palla e attaccare.` : delta >= 120 ? `${names[sc]} favorita (+${a} Elo).` : delta <= -300 ? `${names[sc]} molto sfavorita (−${a} Elo): probabile partita in difesa.` : delta <= -120 ? `${names[sc]} sfavorita (−${a} Elo).` : `${names[sc]} alla pari con l'avversario.`);
+  }
+  const marg = dir === 'over' ? mu - L : L - mu;
+  parts.push(`Attesi ${fmt(mu)} ${w}: ${marg >= 0 ? `margine di ${fmt(Math.abs(marg))} sulla linea ${fmt(L)}` : `linea ${fmt(L)} oltre l'atteso di ${fmt(Math.abs(marg))}, giocata contro la media`}.`);
+  if (hv.length >= 2) parts.push(`Precedenti: ${hv.join(' · ')}.`);
+  if ((m === 'fouls' || m === 'cards') && ref?.status === 'ok' && ref.name) parts.push(`Arbitro ${ref.name}${ref.grade === 'alto' ? ', fischia sopra la media' : ref.grade === 'basso' ? ', fischia sotto la media' : ''}.`);
+  return parts.join(' ');
+}
+
 // ---------- Metodo di studio dei giocatori (regole semplici e verificabili) ----------
 // Falli fatti: media ≥ linea+0,2 (1+ → 1,2) · l'avversario diretto subisce ≥ 1,5 falli/90 · fallo in almeno 2 precedenti su 3.
 // Falli subiti: media ≥ linea+0,5 (1+ → 1,5) · l'avversario diretto commette ≥ 1,2 falli/90 · precedenti 2 su 3.
@@ -173,11 +205,17 @@ function finalize(sel, ctx) {
 const better = (a, b) => (levelW(b.level) - levelW(a.level)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.score - a.score);
 
 // Scegli la linea da mostrare: con quote → valore atteso più alto; senza → la più probabile che paga almeno la quota giusta minima
+// Linea proposta: nella fascia di quota giusta [minFair, MAX_FAIR] (default 1,50–2,20), la più probabile.
+// Le linee sotto 1,50 hanno margine troppo piccolo: un errore di stima di pochi punti le rende perdenti.
+export const MAX_FAIR = 2.2;
 function pickLine(lines, minFair) {
-  const ok = lines.filter(l => l.level !== FB.NO);
-  const withOdds = ok.filter(l => l.ev != null);
+  // quote vere: tra le linee del bookmaker, quella con più valore atteso, solo se la quota è nella fascia giocabile
+  const priced = lines.filter(l => l.level !== FB.NO && l.odds > 1);
+  if (priced.length) return priced.filter(l => l.odds >= minFair && l.odds <= 2.6 && l.ev > 0.02).sort((a, b) => b.ev - a.ev)[0] || null;
+  const ok = lines.filter(l => l.level !== FB.NO && l.fair >= minFair && l.fair <= MAX_FAIR);
+  const withOdds = ok.filter(l => l.ev != null && l.ev > 0);
   if (withOdds.length) return withOdds.sort((a, b) => b.ev - a.ev)[0];
-  return ok.filter(l => l.fair >= minFair && l.p >= 0.5).sort((a, b) => b.p - a.p)[0] || null;
+  return ok.filter(l => l.p >= 0.45).sort((a, b) => b.p - a.p)[0] || null;
 }
 function pickValue(lines, best) {
   return lines.filter(l => l !== best && l.level !== FB.NO && l.fair >= 1.6 && l.fair <= 3.6 && l.p >= 0.3 && (!best || l.fair > best.fair))
@@ -186,7 +224,7 @@ function pickValue(lines, best) {
 
 // ---------- Analisi completa ----------
 export function analyzeMatch(input) {
-  const { fixture, homeFixtures = [], awayFixtures = [], minFair = 1.3, lineup = null, ref = null, injuries = null, h2h = [], odds = null,
+  const { fixture, homeFixtures = [], awayFixtures = [], minFair = 1.5, lineup = null, ref = null, injuries = null, h2h = [], odds = null,
     eloRows = null, calib = null, userOdds = null, homeSeason = null, awaySeason = null, coach = null, now = Date.now() } = input;
   const params = mergeParams(input.params);
   const hId = fixture.teams.home.id, aId = fixture.teams.away.id;
@@ -296,6 +334,12 @@ export function analyzeMatch(input) {
       for (const dir of ['over', 'under']) {
         const lo = Math.max(dir === 'over' ? 1 : 0, Math.floor(side.mu * 0.45)), hi = Math.ceil(side.mu * 1.7) + 1;
         for (let k = lo; k <= hi; k++) {
+          const L = dir === 'over' ? k - 0.5 : k + 0.5;
+          // con le quote vere, solo le linee che il bookmaker offre davvero
+          const bookL = odds?.ou?.[m]?.[sc];
+          if (bookL?.length && !bookL.some(x => Math.abs(x.line - L) < 1e-6 && (dir === 'over' ? x.over : x.under))) continue;
+          const [bMin, bMax] = lineBounds(m, sc, sc === 'T' ? Math.abs(tm.A.delta ?? 0) : (strongSide ?? 0));
+          if (L < bMin || L > bMax) continue;
           const lp = lineProb(side, dir, k);
           const fam = 'team:' + m;
           const p = calibrate(lp.p, fam, calib), pLow = calibrate(lp.pLow, fam, calib), pHigh = calibrate(lp.pHigh, fam, calib);
@@ -367,6 +411,7 @@ export function analyzeMatch(input) {
             series: rawOwn.slice(0, 10).reverse(), thr: dir === 'over' ? k - 0.5 : k + 0.5,
             spec: { type: 'team', metric: m, scope: sc, dir, k },
           }, ctx);
+          sel.context = teamContext({ m, sc, dir, L: dir === 'over' ? k - 0.5 : k + 0.5, mu: side.mu, delta: sc === 'T' ? (tm.A.delta ?? null) : strongSide, names, hv, ref, home: names.A });
           sel.text = `Atteso ${fmt(side.mu)} ${TEAM_METRICS[m].toLowerCase()}${side.muMkt ? ` (modello ${fmt(side.muModel)}, bookmaker ${fmt(side.muMkt)})` : ''} · tra squadre pari livello ${fmt(sc === 'T' ? tm.base * 2 : tm.base)}. Probabilità ${pct(sel.p)} (intervallo ${pct(sel.pLow)}–${pct(sel.pHigh)}).`;
           lines[dir].push(sel);
         }
@@ -388,8 +433,11 @@ export function analyzeMatch(input) {
       const mm = pr.markets[mk];
       if (!mm) continue;
       const lines = [];
-      for (const k of def.ks) {
+      const bookP = (odds?.players || []).filter(x => x.mkey === mk && samePlayer(x.player, pr.name));
+      const ks = bookP.length ? [...new Set(bookP.map(x => x.k))].filter(k => k >= 1 && k <= 8) : def.ks;
+      for (const k of ks) {
         const lp = playerLineProb(pr, mm, k);
+        const bp = bookP.find(x => x.k === k);
         const fam = 'player:' + mk;
         const p = calibrate(lp.p, fam, calib), pLow = calibrate(lp.pLow, fam, calib), pHigh = calibrate(lp.pHigh, fam, calib);
         if (p < 0.25 || p > 0.985) continue;
@@ -421,6 +469,7 @@ export function analyzeMatch(input) {
           else if (hh === 0) cons.push({ sev: 'minor', text: `precedenti contro questo avversario: 0/${mm.hVals.length}` });
         }
         const method = studyMethod(mk, k, mm, pr, win);
+        const pctx = method ? `${pr.name}${pr.pos ? ` (${({ G: 'portiere', D: 'difensore', M: 'centrocampista', F: 'attaccante' })[pr.pos] || pr.pos})` : ''}: ${method.items.map(x => x.text).join('; ')}.` : null;
         if (method) { if (method.score >= 2) pros.unshift(`metodo ${method.score}/3: ${method.items.filter(x => x.ok).map(x => x.short).join(' · ')}`); }
         if (mm.refv != null && (mk === 'foulsC' || mk === 'foulsD')) { if (mm.refv > 0) pros.push('arbitro che fischia sopra la media'); else if (mm.refv < 0) cons.push({ sev: 'minor', text: 'arbitro che fischia sotto la media' }); }
         const sel = finalize({
@@ -429,7 +478,7 @@ export function analyzeMatch(input) {
           p, pLow, pHigh, pModel: lp.p, pPlay: lp.pPlay, lam: r1(mm.lam), rate90: mm.rate90, prim: mm.prim, primText: mm.primText, primLabel: mm.primLabel, teamR: mm.teamR,
           avg: r1(mm.rawAvg), avgMin: pr.avgMin, projMin: Math.round(pr.projMin), tit: pr.tit, win, games: pr.games, series: vals.slice(0, 10).reverse(), thr: k,
           relBase: clamp(0.3 * Math.min(1, pr.n / 12) + 0.25 * (pr.tit.official ? 1 : pr.tit.pStart) + 0.2 * ratingQ + 0.15 * (pr.facing.length || mk === 'shots' || mk === 'sot' || mk === 'offsides' ? 1 : 0.6) + 0.1 * Math.min(1, pr.starts.reduce((s, a) => s + a.min, 0) / 1000), 0, 1),
-          cons, pros, method, spec: { type: 'player', pid: pr.id, mkey: mk, k },
+          apiOdds: bp?.over, apiOther: bp?.under, cons, pros, method, context: pctx, spec: { type: 'player', pid: pr.id, mkey: mk, k },
         }, ctx);
         sel.text = `${fmt(mm.rate90)} ${def.unit}/90 → attesi ≈${fmt(mm.lam)} in ${Math.round(pr.projMin)}'. ${mm.primText}. Probabilità ${pct(sel.p)} se gioca (intervallo ${pct(sel.pLow)}–${pct(sel.pHigh)}).`;
         lines.push(sel);
@@ -509,7 +558,7 @@ export function analyzeMatch(input) {
   const uncertain = visible.filter(s => s.type === 'player' && s.tit && !s.tit.official && s.tit.pStart < 0.8 && s.p >= 0.55).sort(better);
   const value = valueSels.filter(s => s.level !== FB.NO && !s.longshot).sort(better);
   // i 10 segnali migliori della partita (classifica unica)
-  const top10 = [...visible, ...value].filter((s, i, arr) => arr.findIndex(x => x.key === s.key) === i).sort(better).slice(0, 10);
+  const top10 = [...visible, ...value].filter((s, i, arr) => arr.findIndex(x => x.key === s.key) === i && (s.fair >= minFair - 0.005 || (s.ev != null && s.ev > 0.03))).sort(better).slice(0, 10);
 
   // ----- doppia della partita -----
   const cand = [...visible.filter(s => s.group !== 'goals' || s.p >= 0.45), ...value].filter((s, i, arr) => arr.findIndex(x => x.key === s.key) === i);

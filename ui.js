@@ -16,7 +16,7 @@ export function getSettings() {
   let s = {};
   try { s = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* vuoto */ }
   const lv = { mf: 'strong', buona: 'all' }[s.level] || s.level || 'all';
-  return { minOdds: s.minOdds || 1.2, minFair: s.minFair || 1.3, level: lv, market: s.market || 'all', sort: s.sort || 'ev', nbaLevel: s.nbaLevel || 'all' };
+  return { minOdds: s.minOdds2 || 1.5, minFair: s.minFair2 || 1.5, level: lv, market: s.market || 'all', sort: s.sort || 'ev', nbaLevel: s.nbaLevel || 'all' };
 }
 export function saveSettings(patch) {
   const s = { ...getSettings(), ...patch };
