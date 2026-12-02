@@ -235,6 +235,22 @@ const LINEUPS = new Map(); // formazioni ufficiali già applicate, per partita
 const REFS = new Map();    // arbitro già analizzato, per partita
 let tab = 'studio';
 
+// Tutti i dati di una partita: identici per lo studio singolo e per lo scanner
+async function loadFull(fx, log, sameComp) {
+  const data = await loadMatchData(fx, log, sameComp);
+  try { data.h2h = await headToHead(fx, log); } catch { data.h2h = []; }
+  log('leggo le quote Bet365 e la forza delle squadre (ClubElo)…');
+  [data.odds, data.eloRows] = await Promise.all([fetchOdds(fx), fetchElo(romeDay(fx.fixture.date) < romeDay(Date.now()) ? romeDay(fx.fixture.date) : romeDay(Date.now()))]);
+  log('controllo infortunati, squalificati e cambi di allenatore…');
+  const [injuries, cA, cB] = await Promise.all([fetchInjuries(fx.fixture.id), fetchCoach(fx.teams.home.id), fetchCoach(fx.teams.away.id)]);
+  data.coach = { A: cA, B: cB };
+  let ref = REFS.get(fx.fixture.id);
+  if (!ref) {
+    if (fx.fixture.referee) { log(`analizzo l'arbitro ${fx.fixture.referee.split(',')[0]}…`); try { ref = await refereeInfo(fx, data); } catch { ref = { status: 'error' }; } } else ref = { status: 'none' };
+    REFS.set(fx.fixture.id, ref);
+  }
+  return { data, injuries, ref };
+}
 async function study(fx) {
   resetExpanded();
   showView('analysis');
@@ -245,19 +261,8 @@ async function study(fx) {
     term.log('collegamento ad API-Football…');
     term.log(`cerco le ultime 20 partite di ${fx.teams.home.name} e ${fx.teams.away.name}…`);
     const sameComp = $('#same-comp').checked;
-    const data = await loadMatchData(fx, m => term.log(m), sameComp);
-    try { data.h2h = await headToHead(fx, m => term.log(m)); } catch { data.h2h = []; }
-    term.log('leggo le quote Bet365 e la forza delle squadre (ClubElo)…');
-    [data.odds, data.eloRows] = await Promise.all([fetchOdds(fx), fetchElo(romeDay(fx.fixture.date) < romeDay(Date.now()) ? romeDay(fx.fixture.date) : romeDay(Date.now()))]);
-    term.log('controllo infortunati, squalificati e cambi di allenatore…');
-    const [injuries, cA, cB] = await Promise.all([fetchInjuries(fx.fixture.id), fetchCoach(fx.teams.home.id), fetchCoach(fx.teams.away.id)]);
-    data.coach = { A: cA, B: cB };
-    current = { fx, data, sameComp, lineup: LINEUPS.get(fx.fixture.id) || null, injuries };
-    if (fx.fixture.referee) {
-      term.log(`analizzo l'arbitro ${fx.fixture.referee.split(',')[0]}…`);
-      try { current.ref = REFS.get(fx.fixture.id) || await refereeInfo(fx, data); } catch { current.ref = { status: 'error' }; }
-      REFS.set(fx.fixture.id, current.ref);
-    } else current.ref = { status: 'none' };
+    const { data, injuries, ref } = await loadFull(fx, m => term.log(m), sameComp);
+    current = { fx, data, sameComp, lineup: LINEUPS.get(fx.fixture.id) || null, injuries, ref };
     term.log('modelli per mercato, contraddizioni, valore delle quote…');
     recompute();
     await new Promise(r => setTimeout(r, 250));
@@ -715,20 +720,11 @@ async function runScanner(leagueId) {
   if (!fxs.length) { out.innerHTML = '<p class="muted">Nessuna partita ancora da giocare in questo campionato.</p>'; return; }
   const items = [];
   const sameComp = $('#same-comp').checked;
-  const eloRows = await fetchElo(romeDay(Date.now()));
   for (const [i, fx] of fxs.entries()) {
     term.log(`[${i + 1}/${fxs.length}] ${fx.teams.home.name} – ${fx.teams.away.name}…`);
     try {
-      const data = await loadMatchData(fx, () => {}, sameComp);
-      data.odds = await fetchOdds(fx);
-      data.eloRows = eloRows;
-      data.h2h = [];
-      let ref = REFS.get(fx.fixture.id);
-      if (!ref) {
-        if (fx.fixture.referee) { try { ref = await refereeInfo(fx, data); } catch { ref = { status: 'error' }; } } else ref = { status: 'none' };
-        REFS.set(fx.fixture.id, ref);
-      }
-      items.push({ fx, data, ref });
+      const { data, injuries, ref } = await loadFull(fx, () => {}, sameComp);
+      items.push({ fx, data, ref, injuries });
     } catch (e) { term.log(`  saltata: ${e.message}`); }
   }
   term.log('creo la classifica e i moduli…');
@@ -744,12 +740,13 @@ function renderScan(recalc = false) {
   const all = [], goalsRows = [], cardRows = [], streakRows = [];
   for (const it of scan.items) {
     if (recalc || !it.res) {
-      it.res = analyzeMatch({ ...it.data, minFair, ref: it.ref, lineup: LINEUPS.get(it.fx.fixture.id) || null, userOdds: uoMap(it.fx.fixture.id), ...engineOpts() });
+      it.res = analyzeMatch({ ...it.data, minFair, ref: it.ref, lineup: LINEUPS.get(it.fx.fixture.id) || null, injuries: it.injuries, userOdds: uoMap(it.fx.fixture.id), ...engineOpts() });
       logMatch(it.fx, it.res);
     }
     const res = it.res;
     const tag = `${it.fx.teams.home.name} – ${it.fx.teams.away.name} · ${rome(it.fx.fixture.date, { hour: '2-digit', minute: '2-digit' })}`;
-    for (const s of res.top10) all.push({ s, fx: it.fx, tag });
+    // le prime 4 della classifica di quella partita, esattamente come nello studio singolo
+    for (const s of res.top10.slice(0, 4)) all.push({ s, fx: it.fx, tag });
     goalsRows.push({ fx: it.fx, tag, res });
     for (const c of res.cards.slice(0, 3)) cardRows.push({ s: c, fx: it.fx, tag });
     for (const e of res.streaks.top.slice(0, 4)) streakRows.push({ e, fx: it.fx, tag });
@@ -759,7 +756,7 @@ function renderScan(recalc = false) {
   let rank = byMatch(all).filter(x => applyLevel(x.s.level, s.level));
   if (s.market !== 'all') rank = rank.filter(x => (x.s.type === 'goals' ? 'Gol' : x.s.mkey === 'ycard' ? 'Cartellini' : PRIO_LABEL[x.s.prio]) === s.market);
   rank.sort(s.sort === 'p' ? (a, b) => b.s.p - a.s.p : (a, b) => (levelW(b.s.level) - levelW(a.s.level)) || ((b.s.ev ?? -9) - (a.s.ev ?? -9)) || b.s.score - a.s.score);
-  const { shown, more } = limit('scan', rank, 24);
+  const { shown, more } = limit('scan', rank, 60);
   const out = $('#scan-out');
   const applied = scan.items.filter(it => LINEUPS.has(it.fx.fixture.id)).length;
   const tabs = [['rank', icon('podium') + 'Classifica'], ['goals', icon('ball') + 'GOAL / NO GOAL'], ['cards', icon('ycard') + 'Ammoniti'], ['streaks', icon('timer') + 'Ritardi']];
@@ -786,7 +783,7 @@ function renderScan(recalc = false) {
     <div class="ctl" style="margin:6px 0"><span>Partita</span><select id="scan-match"><option value="all">Tutte (${scan.items.length})</option>${scan.items.map(it => `<option value="${it.fx.fixture.id}" ${scanMatch === String(it.fx.fixture.id) ? 'selected' : ''}>${esc(it.fx.teams.home.name)} – ${esc(it.fx.teams.away.name)}</option>`).join('')}</select></div>
     <div class="tabsbar">${tabs.map(([k, l]) => `<button data-stab="${k}" class="${scanTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${body}
-    <p class="small muted">Stessi modelli dell'analisi singola (arbitro e quote inclusi; infortuni, precedenti e cambi di allenatore solo aprendo la partita).</p>`;
+    <p class="small muted">Ogni partita è studiata esattamente come aprendola (stessi dati: quote, arbitro, infortuni, precedenti, allenatori). Qui vedi le prime 4 di ogni partita.</p>`;
   $('#scan-lineups').onclick = scanLineups;
   $('#scan-match').onchange = e => { scanMatch = e.target.value; resetExpanded(); renderScan(); };
   out.querySelectorAll('[data-stab]').forEach(b => b.addEventListener('click', () => { scanTab = b.dataset.stab; resetExpanded(); renderScan(); }));

@@ -349,7 +349,7 @@ function renderScan(recalc = false) {
     }
     const res = it.res;
     const tag = `${it.g.teams.visitors.name} @ ${it.g.teams.home.name} · ${rome(it.g.date, { hour: '2-digit', minute: '2-digit' })}`;
-    for (const s of res.top10) all.push({ s, g: it.g, tag, res });
+    for (const s of res.top10.slice(0, 4)) all.push({ s, g: it.g, tag, res });
   }
   const s = getSettings();
   const rank = all.filter(x => applyLevel(x.s.level, s.nbaLevel) && (s.market === 'all' || !NBA_MARKETS[s.market] || x.s.mkey === s.market))
