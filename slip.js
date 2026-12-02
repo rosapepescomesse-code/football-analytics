@@ -13,7 +13,7 @@ const fmt2 = v => Number(v).toFixed(2).replace('.', ',');
 
 // Memoria del telefono: selezioni, storico, impostazioni, quote inserite e calibrazione non vengono mai cancellate;
 // i dati di cache (statistiche già scaricate) sì, partendo dai più vecchi, quando lo spazio finisce.
-const KEEP = new Set(['fa-basket', 'fa-history', 'fa-settings', 'fa-favs', 'fa-pass', 'fa-uodds', 'fa-calib', 'fa-params', 'fa-lab', 'nba-calib', 'nba-lab']);
+const KEEP = new Set(['fa-sync', 'fa-basket', 'fa-history', 'fa-settings', 'fa-favs', 'fa-pass', 'fa-uodds', 'fa-calib', 'fa-params', 'fa-lab', 'nba-calib', 'nba-lab']);
 const isCache = k => !KEEP.has(k) && /^(fa-|nba-)/.test(k);
 
 function evict(fraction = 0.3) {
@@ -60,12 +60,84 @@ export async function restoreBackup() {
 }
 try { navigator.storage?.persist?.(); } catch { /* non supportato */ }
 
+// ---------- Salvataggio online (selezioni, storico, quote inserite, preferiti) ----------
+// Ogni modifica viene inviata al server dopo un attimo; all'apertura si scarica e si unisce.
+// Così i dati sono gli stessi su Safari, sull'app della schermata Home e sul PC, e non si perdono.
+const SYNC_KEYS = new Set(['fa-basket', 'fa-history', 'fa-uodds', 'fa-favs']);
+let syncing = false, pushT = null;
+const meta = () => { try { return JSON.parse(localStorage.getItem('fa-sync')) || {}; } catch { return {}; } };
+const setMeta = m => { try { localStorage.setItem('fa-sync', JSON.stringify(m)); } catch { /* pieno */ } };
+export const syncState = { status: 'idle', at: null, error: null };
+const emitSync = () => { try { dispatchEvent(new CustomEvent('betlab:sync', { detail: syncState })); } catch { /* niente */ } };
+function markDirty(k) {
+  if (syncing) return;
+  const m = meta(); m[k] = Date.now(); setMeta(m);
+  clearTimeout(pushT); pushT = setTimeout(pushSync, 1500);
+}
+const readKey = k => { try { return JSON.parse(localStorage.getItem(k))?.v ?? null; } catch { return null; } };
+const writeKey = (k, v) => { const val = JSON.stringify({ v, exp: 0 }); try { localStorage.setItem(k, val); backupPut(k, val); } catch { /* pieno */ } };
+async function pushSync() {
+  if (typeof fetch === 'undefined') return;
+  const m = meta();
+  const body = { v: 1, at: Date.now(), times: { 'fa-basket': m['fa-basket'] || 0, 'fa-favs': m['fa-favs'] || 0 }, hdel: m.hdel || [],
+    data: Object.fromEntries([...SYNC_KEYS].map(k => [k, readKey(k)])) };
+  try {
+    syncState.status = 'run'; emitSync();
+    const pass = (() => { try { return JSON.parse(localStorage.getItem('fa-pass'))?.v; } catch { return null; } })();
+    const r = await fetch('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json', ...(pass ? { 'x-app-pass': pass } : {}) }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `errore ${r.status}`);
+    Object.assign(syncState, { status: 'ok', at: Date.now(), error: null });
+  } catch (e) { Object.assign(syncState, { status: 'err', error: e.message }); }
+  emitSync();
+}
+export async function pullSync() {
+  if (typeof fetch === 'undefined') return false;
+  try {
+    syncState.status = 'run'; emitSync();
+    const pass = (() => { try { return JSON.parse(localStorage.getItem('fa-pass'))?.v; } catch { return null; } })();
+    const r = await fetch('/api/sync', { cache: 'no-store', headers: pass ? { 'x-app-pass': pass } : {} });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `errore ${r.status}`);
+    const rem = j.response;
+    const m = meta();
+    let changed = false;
+    if (rem?.data) {
+      syncing = true;
+      // selezioni e preferiti: vince la modifica più recente
+      for (const k of ['fa-basket', 'fa-favs']) {
+        if ((rem.times?.[k] || 0) > (m[k] || 0) && rem.data[k] != null) { writeKey(k, rem.data[k]); m[k] = rem.times[k]; changed = true; }
+      }
+      // storico: unione per id (le voci verificate vincono), senza resuscitare quelle cancellate
+      const del = new Set([...(m.hdel || []), ...(rem.hdel || [])]);
+      const rank = x => (x.status && x.status !== 'attesa' ? 1 : 0);
+      const map = new Map((readKey('fa-history') || []).map(x => [x.id, x]));
+      const before = map.size;
+      for (const x of rem.data['fa-history'] || []) { const o = map.get(x.id); if (!o || rank(x) > rank(o)) { map.set(x.id, x); if (!o) changed = true; } }
+      for (const id of del) map.delete(id);
+      const merged = [...map.values()].sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+      if (merged.length !== before || changed) writeKey('fa-history', merged);
+      m.hdel = [...del].slice(-2000);
+      // quote inserite: per ogni chiave la più recente
+      const uo = readKey('fa-uodds') || {};
+      for (const [k, v] of Object.entries(rem.data['fa-uodds'] || {})) if (!uo[k] || (v.t || 0) > (uo[k].t || 0)) { uo[k] = v; changed = true; }
+      writeKey('fa-uodds', uo);
+      setMeta(m);
+      syncing = false;
+    }
+    Object.assign(syncState, { status: 'ok', at: Date.now(), error: null });
+    emitSync();
+    pushSync();
+    return changed;
+  } catch (e) { syncing = false; Object.assign(syncState, { status: 'err', error: e.message }); emitSync(); return false; }
+}
+export function forgetHistory(ids) { const m = meta(); m.hdel = [...new Set([...(m.hdel || []), ...ids])].slice(-2000); setMeta(m); }
+
 export const store = {
   get(k) { try { const o = JSON.parse(localStorage.getItem(k)); if (!o) return null; if (o.exp && o.exp < Date.now()) return null; return o.v; } catch { return null; } },
   set(k, v, ttl) {
     const val = JSON.stringify({ v, exp: ttl ? Date.now() + ttl : 0 });
     for (let attempt = 0; attempt < 6; attempt++) {
-      try { localStorage.setItem(k, val); if (BACKUP.has(k)) backupPut(k, val); return true; } catch { if (!evict(attempt < 3 ? 0.3 : 0.6)) break; }
+      try { localStorage.setItem(k, val); if (BACKUP.has(k)) backupPut(k, val); if (SYNC_KEYS.has(k)) markDirty(k); return true; } catch { if (!evict(attempt < 3 ? 0.3 : 0.6)) break; }
     }
     return false;
   },
@@ -135,6 +207,7 @@ export function register(key, sig, ctx) { REG.set(key, { sig, ctx }); }
 export const labelOf = s => s.type === 'player' ? `${s.player.name} — ${s.market} ${s.line ?? s.k + '+'}` : `${s.label} — ${s.line}`;
 
 const SLIP = 'fa-basket', HIST = 'fa-history';
+const syncLabel = () => syncState.status === 'ok' ? `Salvate online · ${new Date(syncState.at).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}` : syncState.status === 'run' ? 'Salvataggio online…' : syncState.status === 'err' ? `Solo su questo dispositivo (${syncState.error})` : 'Salvataggio online…';
 const slip = () => (store.get(SLIP) || []).filter(x => x.spec);
 const hist = () => store.get(HIST) || [];
 export const inSlip = key => slip().some(x => x.key === key);
@@ -162,7 +235,8 @@ export function initSlip(opts = {}) {
   onChange = opts.onChange || onChange;
   $('#basket-btn').onclick = () => { $('#basket').classList.toggle('hidden'); render(); };
   render();
-  restoreBackup().then(n => { if (n) { render(); onChange(); } });
+  restoreBackup().then(n => { if (n) { render(); onChange(); } }).then(() => pullSync()).then(ch => { if (ch) { render(); onChange(); } });
+  addEventListener('betlab:sync', () => { const el = document.getElementById?.('sync-state'); if (el) el.textContent = syncLabel(); });
 }
 
 // ---------- Trasferimento tra dispositivi (telefono ↔ PC) ----------
@@ -220,11 +294,12 @@ function render() {
       <div class="tabs"><button data-tab="slip" class="${tab === 'slip' ? 'on' : ''}">Selezioni (${b.length})</button><button data-tab="hist" class="${tab === 'hist' ? 'on' : ''}">Storico (${h.length})</button></div>
       <button class="ghost small icon-btn" id="basket-close" aria-label="Chiudi">${ic('x')}</button>
     </div>
+    <div class="small muted" id="sync-state" style="display:flex;gap:6px;align-items:center">${syncLabel()}</div>
     <div id="drawer-body">${tab === 'slip' ? slipHtml(b) : histHtml(h)}</div>`;
   box.querySelector('#basket-close').onclick = () => box.classList.add('hidden');
   box.querySelectorAll('[data-tab]').forEach(t => t.onclick = () => { tab = t.dataset.tab; render(); });
   box.querySelectorAll('[data-del]').forEach(x => x.onclick = () => { store.set(SLIP, slip().filter(i => i.key !== x.dataset.del)); render(); onChange(); });
-  box.querySelectorAll('[data-hdel]').forEach(x => x.onclick = () => { store.set(HIST, hist().filter(i => i.id !== x.dataset.hdel)); render(); });
+  box.querySelectorAll('[data-hdel]').forEach(x => x.onclick = () => { forgetHistory([x.dataset.hdel]); store.set(HIST, hist().filter(i => i.id !== x.dataset.hdel)); render(); });
   box.querySelectorAll('[data-real]').forEach(inp => inp.addEventListener('change', () => {
     const v = parseFloat(inp.value.replace(',', '.'));
     store.set(SLIP, slip().map(i => i.key === inp.dataset.real ? { ...i, real: v > 1 ? v : null } : i));
@@ -235,7 +310,7 @@ function render() {
   box.querySelector('#slip-clear')?.addEventListener('click', () => { store.set(SLIP, []); render(); onChange(); });
   box.querySelector('#hist-verify')?.addEventListener('click', verify);
   box.querySelector('#hist-transfer')?.addEventListener('click', openTransfer);
-  box.querySelector('#hist-clear')?.addEventListener('click', () => { if (confirm('Cancellare tutto lo storico?')) { store.set(HIST, []); render(); } });
+  box.querySelector('#hist-clear')?.addEventListener('click', () => { if (confirm('Cancellare tutto lo storico?')) { forgetHistory(hist().map(i => i.id)); store.set(HIST, []); render(); } });
 }
 
 function itemHtml(x, extra) {
