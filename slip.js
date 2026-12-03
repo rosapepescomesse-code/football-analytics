@@ -3,7 +3,7 @@
 import { compactFixture, FINISHED } from './fb-data.js';
 import { compactStats, isFinished as nbaFinished } from './nba-analysis.js';
 import { resolveFootball, resolveNba } from './resolve.js';
-import { scoreSet, bucketOf, ODDS_BUCKETS, groupBy } from './value.js';
+import { groupBy } from './value.js';
 
 const ic = (n, cls = '') => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 
@@ -310,7 +310,8 @@ function render() {
   box.querySelector('#slip-clear')?.addEventListener('click', () => { store.set(SLIP, []); render(); onChange(); });
   box.querySelector('#hist-verify')?.addEventListener('click', verify);
   box.querySelector('#hist-transfer')?.addEventListener('click', openTransfer);
-  box.querySelector('#hist-clear')?.addEventListener('click', () => { if (confirm('Cancellare tutto lo storico?')) { forgetHistory(hist().map(i => i.id)); store.set(HIST, []); render(); } });
+  box.querySelector('#hist-clear')?.addEventListener('click', () => { const sp = histSport || 'calcio'; if (confirm(`Cancellare tutto lo storico ${sp === 'nba' ? 'NBA' : 'calcio'}?`)) { const gone = hist().filter(i => sportOf(i) === sp); forgetHistory(gone.map(i => i.id)); store.set(HIST, hist().filter(i => sportOf(i) !== sp)); render(); } });
+  box.querySelectorAll('[data-hsport]').forEach(t => t.onclick = () => { histSport = t.dataset.hsport; render(); });
 }
 
 function itemHtml(x, extra) {
@@ -347,34 +348,35 @@ function saveToHistory() {
   const now = Date.now();
   store.set(HIST, [...b.map((x, i) => ({ ...x, id: `${now}-${i}`, savedAt: now, status: 'attesa' })), ...hist()]);
   store.set(SLIP, []);
-  tab = 'hist'; render(); onChange();
+  tab = 'hist'; histSport = sportOf(b[0]); render(); onChange();
 }
 
+// Riepilogo semplice: vinte/perse in totale e per classe. Niente calcoli di rendimento.
 function statsHtml(h) {
   const done = h.filter(x => x.status === 'vinta' || x.status === 'persa');
-  if (!done.length) return '<p class="muted small">Le statistiche compariranno dopo le prime selezioni verificate.</p>';
-  const rows = done.map(x => ({ p: x.p || 0.5, y: x.status === 'vinta' ? 1 : 0, odds: x.real, ts: x.savedAt, level: x.level, family: x.family || (x.spec?.type === 'team' ? 'Mercati di squadra' : x.text.split(' — ')[1]?.replace(/ \d+\+$/, '') || 'altro') }));
-  const all = scoreSet(rows);
-  const rate = l => { const w = l.filter(x => x.y).length; return `${w}/${l.length} · <b>${Math.round(w / l.length * 100)}%</b>`; };
-  const money = sc => (sc.withOdds ? ` · <span class="${sc.profit >= 0 ? 'win' : 'loss'}">${sc.profit >= 0 ? '+' : ''}${fmt2(sc.profit)} u (${Math.round(sc.roi * 100)}%)</span>` : '');
+  if (!done.length) return '<p class="muted small">Il riepilogo comparirà dopo le prime giocate verificate.</p>';
+  const rows = done.map(x => ({ y: x.status === 'vinta' ? 1 : 0, level: x.level, family: x.family || (x.spec?.type === 'team' ? 'Mercati di squadra' : x.text.split(' — ')[1]?.replace(/ \d+\+$/, '') || 'altro') }));
+  const rate = l => { const w = l.filter(x => x.y).length; const lo = l.length - w; return `<span class="win">${w} ${w === 1 ? 'vinta' : 'vinte'}</span> · <span class="loss">${lo} ${lo === 1 ? 'persa' : 'perse'}</span> · <b>${Math.round(w / l.length * 100)}%</b>`; };
   const W = { Top: 6, Fortissimo: 6, 'Molto forte': 5, Forte: 4, Medio: 3, Buona: 2, Interessante: 1 };
   return `<div class="hstats">
     <div class="hrow big"><span>Totale</span><span>${rate(rows)}</span></div>
-    ${all.withOdds ? `<div class="hrow"><span>Rendimento (quote Bet365, ${all.withOdds})</span><span class="${all.profit >= 0 ? 'win' : 'loss'}"><b>${all.profit >= 0 ? '+' : ''}${fmt2(all.profit)}</b> unità · yield ${Math.round(all.roi * 100)}% · drawdown ${fmt2(all.drawdown)}</span></div>` : ''}
-    <div class="hrow"><span>Stima media / esito reale</span><span>${Math.round(all.meanP * 100)}% / ${Math.round(all.hit * 100)}% · Brier ${all.brier.toFixed(3).replace('.', ',')}</span></div>
-    ${[...groupBy(rows, x => x.level)].sort((a, b) => (W[b[0]] || 0) - (W[a[0]] || 0)).map(([k, l]) => `<div class="hrow"><span class="pill ${pillCls(k)}">${esc(k)}</span><span>${rate(l)}${money(scoreSet(l))}</span></div>`).join('')}
-    <div class="hsep">Per fascia di quota giocata</div>
-    ${ODDS_BUCKETS.map(([, , lb]) => [lb, rows.filter(x => x.odds > 1 && bucketOf(x.odds) === lb)]).filter(([, l]) => l.length).map(([lb, l]) => `<div class="hrow"><span>${lb}</span><span>${rate(l)}${money(scoreSet(l))}</span></div>`).join('') || '<div class="small muted">Inserisci le quote Bet365 per vedere il rendimento per fascia.</div>'}
-    <div class="hsep">Per mercato</div>
-    ${[...groupBy(rows, x => x.family)].sort((a, b) => b[1].length - a[1].length).map(([k, l]) => `<div class="hrow"><span>${esc(k)}</span><span>${rate(l)}${money(scoreSet(l))}</span></div>`).join('')}
+    <div class="hsep">Per classe</div>
+    ${[...groupBy(rows, x => x.level)].sort((a, b) => (W[b[0]] || 0) - (W[a[0]] || 0)).map(([k, l]) => `<div class="hrow"><span class="pill ${pillCls(k)}">${esc(k)}</span><span>${rate(l)}</span></div>`).join('')}
   </div>`;
 }
 
-function histHtml(h) {
-  if (!h.length) return `<p class="muted">Lo storico è vuoto. Dalla scheda "Selezioni" premi "Salva nello storico" quando giochi.</p><div class="drawer-actions"><button class="ghost" id="hist-transfer">${ic('external')}Importa da un altro dispositivo</button></div>`;
+// storico separato: Calcio e NBA (parte dallo sport della pagina aperta)
+let histSport = null;
+const sportOf = x => (x.sport === 'nba' ? 'nba' : 'calcio');
+function histHtml(hAll) {
+  if (!hAll.length) return `<p class="muted">Lo storico è vuoto. Dalla scheda "Selezioni" premi "Salva nello storico" quando giochi.</p><div class="drawer-actions"><button class="ghost" id="hist-transfer">${ic('external')}Importa da un altro dispositivo</button></div>`;
+  histSport ||= document.body?.classList?.contains('nba') ? 'nba' : 'calcio';
+  const h = hAll.filter(x => sportOf(x) === histSport);
+  const n = sp => hAll.filter(x => sportOf(x) === sp).length;
   const pend = h.filter(x => x.status === 'attesa').length;
-  return statsHtml(h) + `
-    <div class="drawer-actions"><button id="hist-verify">${ic('refresh')}Verifica esiti${pend ? ` (${pend})` : ''}</button><button class="ghost" id="hist-transfer">${ic('external')}Trasferisci</button><button class="ghost" id="hist-clear">Svuota storico</button></div>
+  return `<div class="tabs" style="margin-bottom:10px"><button data-hsport="calcio" class="${histSport === 'calcio' ? 'on' : ''}">${ic('ball')}Calcio (${n('calcio')})</button><button data-hsport="nba" class="${histSport === 'nba' ? 'on' : ''}">${ic('hoop')}NBA (${n('nba')})</button></div>`
+    + (h.length ? statsHtml(h) : `<p class="muted small">Nessuna giocata ${histSport === 'nba' ? 'NBA' : 'di calcio'} nello storico.</p>`) + `
+    <div class="drawer-actions"><button id="hist-verify">${ic('refresh')}Verifica esiti${pend ? ` (${pend})` : ''}</button><button class="ghost" id="hist-transfer">${ic('external')}Trasferisci</button>${h.length ? `<button class="ghost" id="hist-clear">Svuota storico ${histSport === 'nba' ? 'NBA' : 'calcio'}</button>` : ''}</div>
     <div id="verify-log" class="small muted"></div>
     ${h.map(x => { const [sic, lb, cl] = STATUS[x.status] || STATUS.attesa; return itemHtml(x, `<span class="st ${cl}">${sic}${lb}${x.actual != null ? ` · ${esc(x.actual)}` : ''}</span><button class="ghost small" data-hdel="${esc(x.id)}" aria-label="Elimina">${ic('x')}</button>`); }).join('')}`;
 }
