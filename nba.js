@@ -215,7 +215,7 @@ function doublesBlock(res) {
 function filtered(items, res) {
   const s = getSettings();
   let l = items.filter(x => applyLevel(chosen(x, res).level, s.nbaLevel));
-  if (s.market !== 'all' && NBA_MARKETS[s.market]) l = l.filter(x => x.mkey === s.market);
+  if (NBA_MARKETS[s.nbaMarket]) l = l.filter(x => x.mkey === s.nbaMarket);
   const ss = s.sort === 'p' ? (a, b) => chosen(b, res).p - chosen(a, res).p : (a, b) => (levelW(chosen(b, res).level) - levelW(chosen(a, res).level)) || (Math.round(chosen(b, res).p * 100) - Math.round(chosen(a, res).p * 100)) || ((chosen(b, res).ev ?? -9) - (chosen(a, res).ev ?? -9));
   return [...l].sort(ss);
 }
@@ -228,7 +228,7 @@ function controls() {
   return `<div class="controls">
     <label class="ctl"><span>Quota giusta minima</span><input type="number" id="min-odds" step="0.05" min="1.01" max="3" value="${s.minOdds.toFixed(2)}"></label>
     <div class="ctl"><span>Classe</span>${levelSeg(s.nbaLevel, 'nba')}</div>
-    <label class="ctl"><span>Mercato</span><select id="mkt-filter"><option value="all">Tutti</option>${Object.entries(NBA_MARKETS).map(([k, m]) => `<option value="${k}" ${s.market === k ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>
+    <label class="ctl"><span>Mercato</span><select id="mkt-filter"><option value="all">Tutti</option>${Object.entries(NBA_MARKETS).map(([k, m]) => `<option value="${k}" ${s.nbaMarket === k ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>
     <div class="ctl"><span>Ordina per</span><div class="seg"><button data-sort="ev" class="${s.sort !== 'p' ? 'on' : ''}">Valore</button><button data-sort="p" class="${s.sort === 'p' ? 'on' : ''}">Probabilità</button></div></div>
   </div>`;
 }
@@ -312,7 +312,7 @@ function bindCards(root, rerender) {
   root.querySelectorAll('[data-lvl]').forEach(b => b.addEventListener('click', () => { saveSettings({ nbaLevel: b.dataset.lvl }); rerender(false); }));
   root.querySelectorAll('[data-sort]').forEach(b => b.addEventListener('click', () => { saveSettings({ sort: b.dataset.sort }); rerender(false); }));
   const sel = root.querySelector('#mkt-filter');
-  if (sel) sel.addEventListener('change', () => { saveSettings({ market: sel.value }); rerender(false); });
+  if (sel) sel.addEventListener('change', () => { saveSettings({ nbaMarket: sel.value }); rerender(false); });
   countUp(root);
   motion(root);
 }
@@ -352,7 +352,7 @@ function renderScan(recalc = false) {
     for (const s of res.top10.slice(0, 4)) all.push({ s, g: it.g, tag, res });
   }
   const s = getSettings();
-  const rank = all.filter(x => applyLevel(x.s.level, s.nbaLevel) && (s.market === 'all' || !NBA_MARKETS[s.market] || x.s.mkey === s.market))
+  const rank = all.filter(x => applyLevel(x.s.level, s.nbaLevel) && (!NBA_MARKETS[s.nbaMarket] || x.s.mkey === s.nbaMarket))
     .sort(s.sort === 'p' ? (a, b) => b.s.p - a.s.p : (a, b) => (levelW(b.s.level) - levelW(a.s.level)) || (Math.round(b.s.p * 100) - Math.round(a.s.p * 100)) || ((b.s.ev ?? -9) - (a.s.ev ?? -9)));
   const { shown, more } = limit('scan', rank, 24);
   const out = $('#scan-out');

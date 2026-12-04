@@ -500,10 +500,13 @@ function doublesBlock(res, fx) {
 }
 
 // ---------- Rendering analisi ----------
+// filtro mercato del calcio (separato da quello NBA)
+const FB_MKTS = [...new Set(Object.values(PRIO_LABEL))];
+const mktOf = x => (x.type === 'goals' ? 'Gol' : x.mkey === 'ycard' ? 'Cartellini' : PRIO_LABEL[x.prio]);
 function filtered(items) {
   const s = getSettings();
   let l = items.filter(x => applyLevel(x.level, s.level));
-  if (s.market !== 'all') l = l.filter(x => (x.type === 'goals' ? 'Gol' : x.mkey === 'ycard' ? 'Cartellini' : PRIO_LABEL[x.prio]) === s.market);
+  if (FB_MKTS.includes(s.fbMarket)) l = l.filter(x => mktOf(x) === s.fbMarket);
   if (s.sort === 'p') l = [...l].sort((a, b) => b.p - a.p);
   else l = [...l].sort((a, b) => (levelW(b.level) - levelW(a.level)) || (Math.round(b.p * 100) - Math.round(a.p * 100)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.rel - a.rel));
   return l;
@@ -517,7 +520,7 @@ function controls() {
   return `<div class="controls">
     <label class="ctl"><span>Quota giusta minima</span><input type="number" id="min-odds" data-key="minFair" step="0.05" min="1.01" max="3" value="${s.minFair.toFixed(2)}"></label>
     <div class="ctl"><span>Classe</span>${levelSeg(s.level, 'calcio')}</div>
-    <label class="ctl"><span>Mercato</span><select id="mkt-filter"><option value="all">Tutti</option>${[...Object.values(PRIO_LABEL), 'Cartellini'].filter((v, i, a) => a.indexOf(v) === i).map(m => `<option ${s.market === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+    <label class="ctl"><span>Mercato</span><select id="mkt-filter"><option value="all">Tutti</option>${FB_MKTS.map(m => `<option ${s.fbMarket === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
     <div class="ctl"><span>Ordina per</span><div class="seg"><button data-sort="ev" class="${s.sort !== 'p' ? 'on' : ''}">Valore</button><button data-sort="p" class="${s.sort === 'p' ? 'on' : ''}">Probabilità</button></div></div>
   </div>`;
 }
@@ -687,7 +690,7 @@ function bindCards(root, rerender) {
   root.querySelectorAll('[data-lvl]').forEach(b => b.addEventListener('click', () => { saveSettings({ level: b.dataset.lvl }); rerender(false); }));
   root.querySelectorAll('[data-sort]').forEach(b => b.addEventListener('click', () => { saveSettings({ sort: b.dataset.sort }); rerender(false); }));
   const sel = root.querySelector('#mkt-filter');
-  if (sel) sel.addEventListener('change', () => { saveSettings({ market: sel.value }); rerender(false); });
+  if (sel) sel.addEventListener('change', () => { saveSettings({ fbMarket: sel.value }); rerender(false); });
   countUp(root);
   motion(root);
 }
@@ -757,7 +760,7 @@ function renderScan(recalc = false) {
   const s = getSettings();
   const byMatch = l => (scanMatch === 'all' ? l : l.filter(x => String(x.fx.fixture.id) === scanMatch));
   let rank = byMatch(all).filter(x => applyLevel(x.s.level, s.level));
-  if (s.market !== 'all') rank = rank.filter(x => (x.s.type === 'goals' ? 'Gol' : x.s.mkey === 'ycard' ? 'Cartellini' : PRIO_LABEL[x.s.prio]) === s.market);
+  if (FB_MKTS.includes(s.fbMarket)) rank = rank.filter(x => mktOf(x.s) === s.fbMarket);
   rank.sort(s.sort === 'p' ? (a, b) => b.s.p - a.s.p : (a, b) => (levelW(b.s.level) - levelW(a.s.level)) || (Math.round(b.s.p * 100) - Math.round(a.s.p * 100)) || ((b.s.ev ?? -9) - (a.s.ev ?? -9)));
   const { shown, more } = limit('scan', rank, 60);
   const out = $('#scan-out');
