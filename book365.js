@@ -22,40 +22,44 @@ async function findEvent(home, away) {
   return null;
 }
 
-// righe Over/Under di un mercato (colonne Over/Under, righe = linea)
-function ouRows(m) {
-  const rows = {};
-  for (const s of m.selections || m.odds || []) {
-    const col = String(s.column || s.name || '').toLowerCase();
-    const side = /^(over|più|piu|o)\b/.test(col) ? 'over' : /^(under|meno|u)\b/.test(col) ? 'under' : null;
-    const line = num(s.row ?? s.line ?? s.handicap ?? s.hdp ?? (String(s.name).match(/([\d.]+)/) || [])[1]);
+// righe Over/Under di un mercato, divise per squadra quando la colonna è il nome della squadra
+// formati visti: {column:"Over", row:"10.5"} · {column:"Frosinone", line:"4.5", line_display:"Over 4.5"}
+function ouRows(m, home, away, swapped) {
+  const out = { A: {}, B: {}, T: {} };
+  for (const s of m.selections || []) {
     const odds = num(s.odds ?? s.price);
-    if (!side || line == null || !(odds > 1)) continue;
-    (rows[line] ||= { line })[side] = odds;
+    if (!(odds > 1) || s.suspended) continue;
+    const col = String(s.column || '');
+    const txt = `${col} ${s.line_display || ''} ${s.name || ''}`.toLowerCase();
+    const side = /\b(over|più|piu)\b/.test(txt) ? 'over' : /\b(under|meno)\b/.test(txt) ? 'under' : null;
+    const line = num(s.row ?? s.line ?? s.handicap ?? (String(s.line_display || s.name || '').match(/(\d+(?:\.\d+)?)/) || [])[1]);
+    if (!side || line == null || Math.abs((line % 1) - 0.5) > 1e-6) continue;
+    const sc = sameTeam(col, home) ? (swapped ? 'B' : 'A') : sameTeam(col, away) ? (swapped ? 'A' : 'B') : 'T';
+    (out[sc][line] ||= { line })[side] = odds;
   }
-  return Object.values(rows).filter(r => Math.abs((r.line % 1) - 0.5) < 1e-6 && (r.over || r.under));
+  return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, Object.values(v)]).filter(([, v]) => v.length));
 }
 // mercati a scala dei giocatori (es. "Fouls Committed": riga = giocatore, colonne = 1+, 2+…)
 function ladderRows(m) {
+  const names = new Map((m.selections || []).filter(s => s.player_id && s.name && !(s.odds > 1)).map(s => [s.player_id, s.name]));
   const out = [];
   for (const s of m.selections || []) {
-    const player = s.player || s.player_name || s.row || s.name;
+    const player = s.row || names.get(s.player_id) || s.player || s.player_name;
     const odds = num(s.odds);
     const thr = num(s.milestone_threshold ?? s.rung ?? (String(s.column || '').match(/(\d+)/) || [])[1]);
-    if (!player || !(odds > 1) || thr == null) continue;
+    if (!player || !(odds > 1) || s.suspended || thr == null) continue;
     const isLine = Math.abs((thr % 1) - 0.5) < 1e-6;
     out.push({ player: String(player), k: isLine ? Math.floor(thr) + 1 : thr, over: odds, under: null });
   }
   return out;
 }
-
 const FB_PLAYER = [[/fouls? committed|falli commessi/i, 'foulsC'], [/to be fouled|fouls? (won|drawn)|falli subiti/i, 'foulsD'], [/shots? on target|tiri in porta/i, 'sot'], [/shots?|tiri/i, 'shots'], [/offside|fuorigioco/i, 'offsides']];
 const FB_TEAM = [[/shots? on target|tiri in porta/i, 'sot'], [/shots?|tiri/i, 'shots'], [/corner|angol/i, 'corners'], [/fouls?|falli/i, 'fouls'], [/card|booking|cartellin/i, 'cards']];
 
 // Calcio: { ou: {metric: {A|B|T: [{line, over, under}]}}, players: [{player, mkey, k, over}] }
 export async function bet365Football(fx) {
   const home = fx.teams.home.name, away = fx.teams.away.name;
-  const key = 'fa-b365-' + fx.fixture.id;
+  const key = 'fa-b365b-' + fx.fixture.id;
   const c = store.get(key); if (c) return c;
   const ev = await findEvent(home, away);
   if (!ev?.id) return null;
@@ -71,9 +75,11 @@ export async function bet365Football(fx) {
     if (isPlayer && pm) { for (const r of ladderRows(m)) out.players.push({ ...r, mkey: pm[1] }); continue; }
     const tm = FB_TEAM.find(([re]) => re.test(name));
     if (!tm || /half|1st|2nd|tempo|race|handicap|asian/i.test(name)) continue;
-    const scope = sameTeam(name, home) || /home|casa/i.test(name) ? (ev.swapped ? 'B' : 'A') : sameTeam(name, away) || /away|trasferta/i.test(name) ? (ev.swapped ? 'A' : 'B') : 'T';
-    const rows = ouRows(m);
-    if (rows.length) ((out.ou[tm[1]] ||= {})[scope] = rows);
+    const byScope = ouRows(m, home, away, ev.swapped);
+    // se il nome del mercato indica la squadra (es. "Frosinone Corners"), le righe senza squadra sono di quella squadra
+    const named = sameTeam(name, home) || /home|casa/i.test(name) ? (ev.swapped ? 'B' : 'A') : sameTeam(name, away) || /away|trasferta/i.test(name) ? (ev.swapped ? 'A' : 'B') : null;
+    if (named && byScope.T) { byScope[named] = [...(byScope[named] || []), ...byScope.T]; delete byScope.T; }
+    for (const [sc, rows] of Object.entries(byScope)) { const cur = ((out.ou[tm[1]] ||= {})[sc] ||= []); for (const r of rows) { const o = cur.find(x => x.line === r.line); if (o) Object.assign(o, r); else cur.push(r); } }
   }
   store.set(key, out, 20 * 60 * 1000);
   return out;

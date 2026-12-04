@@ -75,7 +75,9 @@ export function classifyFb({ p, ev, evLow, rel, cons = [], fair, method = null, 
   const major = cons.filter(c => c.sev === 'major'), minor = cons.length - major.length;
   if (rel < 0.33) return { level: FB.NO, why: 'dati insufficienti per una stima affidabile' };
   if (major.length) return { level: FB.NO, why: major[0].text };
-  if (ev != null && ev < -0.02) return { level: FB.NO, why: `valore atteso negativo (${Math.round(ev * 100)}%) alla quota disponibile` };
+  // Bet365 trattiene un margine (6–8% sui mercati a due vie, di più sulle scale giocatori): una quota "giusta" ha già valore atteso
+  // leggermente negativo. Da evitare solo se la quota paga nettamente meno del dovuto.
+  if (ev != null && ev < -0.1) return { level: FB.NO, why: `Bet365 paga molto meno della quota giusta (valore atteso ${Math.round(ev * 100)}%)` };
   if (fair > LONGSHOT) return { level: FB.INT, why: 'quota alta (oltre 2,50): mostrata a parte, non viene classificata Forte o Top', longshot: true, pending: ev == null };
   const r = rate(win), m = method ? method.score : null;
   let lv = FB.INT, why = 'probabilità o conferme non sufficienti per Forte';
@@ -84,7 +86,8 @@ export function classifyFb({ p, ev, evLow, rel, cons = [], fair, method = null, 
   else if (p >= 0.5 && rel >= 0.55 && minor <= 1 && (m == null ? (r == null ? p >= 0.55 : r >= 0.6) : m >= 3 || (m === 2 && p >= 0.56 && rel >= 0.62)) && (r == null || r >= 0.45)) { lv = FB.F; why = null; }
   else if (m != null && m < 2) why = `metodo: ${m}/3 criteri rispettati`;
   if (ev != null) {
-    if (ev < 0.01 && lv !== FB.INT) { lv = FB.INT; why = 'la quota Bet365 paga meno della quota giusta: nessun vantaggio'; }
+    if (ev < -0.04 && lv !== FB.INT) { lv = FB.INT; why = 'la quota Bet365 paga meno della quota giusta'; }
+    else if (ev < 0.02 && lv === FB.TOP) { lv = FB.F; why = 'quota Bet365 in linea con la stima, senza vantaggio: Forte, non Top'; }
     else if (ev >= 0.06 && evLow >= 0.02 && lv === FB.F && rel >= 0.68 && minor <= 1) { lv = FB.TOP; why = null; }
     else if (ev >= 0.04 && lv === FB.INT && p >= 0.5 && rel >= 0.55 && minor <= 1 && (m == null || m >= 2)) { lv = FB.F; why = null; }
   }
@@ -96,7 +99,7 @@ export function classifyNba({ p, ev, evLow, rel, cons = [], agree = 0, fair, win
   const major = cons.filter(c => c.sev === 'major'), minor = cons.length - major.length;
   if (rel < 0.33) return { level: NB.NO, why: 'dati insufficienti per una stima affidabile' };
   if (major.length) return { level: NB.NO, why: major[0].text };
-  if (ev != null && ev < -0.02) return { level: NB.NO, why: `valore atteso negativo (${Math.round(ev * 100)}%) alla quota inserita` };
+  if (ev != null && ev < -0.1) return { level: NB.NO, why: `Bet365 paga molto meno della quota giusta (valore atteso ${Math.round(ev * 100)}%)` };
   if (fair > LONGSHOT) return { level: NB.INT, why: 'quota alta (oltre 2,50): mostrata a parte, non viene classificata', longshot: true, pending: ev == null };
   const r = rate(win);
   let lv = NB.INT, why = 'probabilità o conferme non sufficienti';
@@ -104,7 +107,8 @@ export function classifyNba({ p, ev, evLow, rel, cons = [], agree = 0, fair, win
   else if (p >= 0.52 && rel >= 0.62 && agree >= 2 && minor <= 1 && (r == null || r >= 0.55)) { lv = NB.F; why = null; }
   else if (p >= 0.47 && rel >= 0.45 && (r == null || r >= 0.4)) { lv = NB.M; why = null; }
   if (ev != null) {
-    if (ev < 0.01 && levelW(lv) > levelW(NB.M)) { lv = NB.M; why = 'la quota inserita paga poco rispetto alla quota giusta'; }
+    if (ev < -0.04 && levelW(lv) > levelW(NB.M)) { lv = NB.M; why = 'la quota Bet365 paga meno della quota giusta'; }
+    else if (ev < 0.02 && lv === NB.XX) { lv = NB.F; why = 'quota Bet365 in linea con la stima, senza vantaggio: Forte, non Fortissimo'; }
     else if (ev >= 0.08 && evLow >= 0.02 && lv === NB.F && rel >= 0.72 && minor === 0) { lv = NB.XX; why = null; }
     else if (ev >= 0.04 && levelW(lv) < levelW(NB.F) && p >= 0.5 && rel >= 0.55 && minor <= 1) { lv = NB.F; why = null; }
   }

@@ -318,7 +318,8 @@ export function analyzeNba(input) {
       const inBand = ok.filter(l => l.fair >= minOdds && l.fair <= 2.2);
       const withOdds = inBand.filter(l => l.ev != null && l.ev > 0).sort((a, b) => b.ev - a.ev);
       const priced = ok.filter(l => l.apiOdds > 1);
-      const best = priced.length ? (priced.filter(l => l.apiOdds >= minOdds && l.apiOdds <= 2.6 && l.ev > 0.02).sort((a, b) => b.ev - a.ev)[0] || null)
+      const pBand = priced.filter(l => l.apiOdds >= minOdds && l.apiOdds <= 2.6);
+      const best = priced.length ? (pBand.filter(l => l.ev > 0.02).sort((a, b) => b.ev - a.ev)[0] || pBand.filter(l => l.p >= 0.42).sort((a, b) => b.p - a.p)[0] || null)
         : withOdds[0] || inBand.filter(l => l.p >= 0.45).sort((a, b) => b.p - a.p)[0] || null;
       if (best) sels.push(best);
       const alt = ok.filter(l => l !== best && l.fair >= 1.6 && l.fair <= 3.2 && (!best || l.k > best.k)).sort((a, b) => ((b.ev ?? -9) - (a.ev ?? -9)) || a.k - b.k)[0];
@@ -372,7 +373,7 @@ export function analyzeNba(input) {
   const teamVis = teamSels.filter(s => s.level !== NB.NO && !s.longshot && s.p >= 0.5).sort(order);
   // al massimo 2 Fortissimo per partita e 10 segnali in classifica
   [...visible, ...teamVis].filter(s => s.level === NB.XX).sort(order).slice(2).forEach(s => { s.level = NB.F; s.why = 'già due Fortissimo in questa partita'; });
-  const top10 = [...visible, ...teamVis.slice(0, 3)].filter(s => s.fair >= minOdds - 0.005 || (s.ev != null && s.ev > 0.03)).sort(order).slice(0, 10);
+  const top10 = [...visible, ...teamVis.slice(0, 3)].filter(s => (s.odds > 1 ? s.odds : s.fair) >= minOdds - 0.005 || (s.ev != null && s.ev > 0.03)).sort(order).slice(0, 10);
   // doppia della partita (correlazioni NBA)
   const cand = [...visible.filter(s => s.kind !== 'valore'), ...teamVis.slice(0, 6)];
   for (const s of cand) { s.matchId = game.id; s.conflictKey = s.type === 'player' ? `p-${s.player.id}-${s.mkey}` : `t-${s.mkt}`; }

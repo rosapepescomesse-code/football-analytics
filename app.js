@@ -698,26 +698,29 @@ function openScanner() {
   showView('scanner');
   const groups = leagueGroups(dayFixtures);
   const view = $('#scanner');
+  const favCount = favFixtures().length;
   if (!groups.length) { view.innerHTML = `<button class="ghost" id="back2">${icon('back')}Partite</button><p class="muted">Nessuna partita in questa data.</p>`; $('#back2').onclick = goHome; return; }
   view.innerHTML = `
     <button class="ghost" id="back2">${icon('back')}Partite</button>
     <div class="card scan-hero">
       <h1>Scanner giornata</h1>
       <p class="muted">Studia tutte le partite di un campionato del ${esc(rome($('#date').value + 'T12:00:00', { day: 'numeric', month: 'long' }))}: classifica dei segnali (massimo 10 per partita), GOAL/NO GOAL, ammonito e ritardi.</p>
-      <div class="row"><select id="scan-league">${groups.map(g => `<option value="${g.league.id}">${g.fav ? '★ ' : ''}${esc(g.league.country)} · ${esc(g.league.name)} (${g.list.length})</option>`).join('')}</select>
+      <div class="row"><select id="scan-league">${favCount ? `<option value="favs">★ Tutti i campionati preferiti (${favCount} partite)</option>` : ''}${groups.map(g => `<option value="${g.league.id}">${g.fav ? '★ ' : ''}${esc(g.league.country)} · ${esc(g.league.name)} (${g.list.length})</option>`).join('')}</select>
       <button id="scan-go">${icon('radar')}Avvia la scansione</button></div>
-      <p class="small muted">Ogni partita usa circa 6-10 richieste la prima volta (meno se già studiata). Massimo 15 partite per scansione. Puoi scansionare un campionato alla volta.</p>
+      <p class="small muted">Ogni partita usa circa 6-10 richieste API-Football la prima volta e circa 0,05 $ di credito Apify per le quote Bet365 (gratis se già studiata negli ultimi 20 minuti). Massimo 15 partite per un campionato, 30 per "Tutti i preferiti".</p>
     </div>
     <div id="scan-out"></div>`;
   $('#back2').onclick = goHome;
-  $('#scan-go').onclick = () => runScanner(Number($('#scan-league').value));
+  $('#scan-go').onclick = () => { const v = $('#scan-league').value; runScanner(v === 'favs' ? 'favs' : Number(v)); };
 }
+// partite ancora da giocare di tutti i campionati preferiti, in ordine di orario
+const favFixtures = () => { const f = favs(); return dayFixtures.filter(x => f.has(x.league.id) && !FINISHED.has(x.fixture.status.short)).sort((a, b) => new Date(a.fixture.date) - new Date(b.fixture.date)); };
 async function runScanner(leagueId) {
   resetExpanded();
-  const fxs = dayFixtures.filter(f => f.league.id === leagueId && !FINISHED.has(f.fixture.status.short)).slice(0, 15);
+  const fxs = leagueId === 'favs' ? favFixtures().slice(0, 30) : dayFixtures.filter(f => f.league.id === leagueId && !FINISHED.has(f.fixture.status.short)).slice(0, 15);
   const out = $('#scan-out');
-  const term = terminal(out, `scanner · ${fxs[0]?.league.name || ''}`);
-  if (!fxs.length) { out.innerHTML = '<p class="muted">Nessuna partita ancora da giocare in questo campionato.</p>'; return; }
+  const term = terminal(out, `scanner · ${leagueId === 'favs' ? 'campionati preferiti' : fxs[0]?.league.name || ''}`);
+  if (!fxs.length) { out.innerHTML = `<p class="muted">Nessuna partita ancora da giocare ${leagueId === 'favs' ? 'nei campionati preferiti' : 'in questo campionato'}.</p>`; return; }
   const items = [];
   const sameComp = $('#same-comp').checked;
   for (const [i, fx] of fxs.entries()) {
