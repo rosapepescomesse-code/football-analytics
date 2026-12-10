@@ -17,7 +17,7 @@ import { PLAYER_MARKETS, projectPlayers, playerLineProb, squad, zoneBaselines, r
 import { cardsModule } from './fb-cards.js';
 import { streaksModule } from './fb-streaks.js';
 import { samePlayer } from './book365-match.js';
-import { calibrate, priceInfo, classifyFb, relLabel, FB, LEVEL_W, levelW, bestDouble, LONGSHOT } from './value.js';
+import { calibrate, priceInfo, classifyFb, relLabel, FB, LEVEL_W, levelW, bestDouble, LONGSHOT, checkApiOdds } from './value.js';
 import { clamp, meanOf, nbAtLeast, nbMedian } from './prob.js';
 
 export { FINISHED, TEAM_METRICS, compactFixture, gridFromLineups, slimFixture, PLAYER_MARKETS, LEVEL_W };
@@ -186,7 +186,11 @@ function finalize(sel, ctx) {
   sel.key = sigKey(sel);
   const user = ctx.userOdds?.get?.(sel.key);
   if (user > 1) { sel.odds = user; sel.oddsSrc = 'utente'; sel.oddsOther = null; }
-  else if (sel.apiOdds > 1) { sel.odds = sel.apiOdds; sel.oddsSrc = 'Bet365 (API)'; sel.oddsOther = sel.apiOther || null; }
+  else if (sel.apiOdds > 1) {
+    const chk = checkApiOdds(sel.p, sel.apiOdds, sel.apiOther);
+    if (chk.ok) { sel.odds = sel.apiOdds; sel.oddsSrc = 'Bet365 (API)'; sel.oddsOther = sel.apiOther || null; }
+    else { sel.odds = null; sel.oddsSrc = null; sel.apiRejected = sel.apiOdds; sel.apiRejectWhy = chk.reason; }
+  }
   else { sel.odds = null; sel.oddsSrc = null; }
   // scenario prudente (25° percentile dell'incertezza): serve a verificare che il valore regga anche se la stima è un po' ottimista
   sel.pQ = clamp(sel.p - 0.53 * (sel.p - Math.min(sel.p, sel.pLow ?? sel.p)), 0.001, 0.999);
@@ -212,7 +216,7 @@ export const MAX_FAIR = 2.2;
 function pickLine(lines, minFair) {
   // quote vere: tra le linee del bookmaker, quella con più valore atteso, solo se la quota è nella fascia giocabile
   const live = lines.filter(l => l.level !== FB.NO);
-  const inOdds = l => l.odds >= minFair && l.odds <= 2.6;
+  const inOdds = l => l.odds >= minFair && l.odds <= 2.6 && l.fair >= minFair - 0.005;
   const val = live.filter(l => l.odds > 1 && inOdds(l) && l.ev > 0.02).sort((a, b) => b.ev - a.ev)[0];
   if (val) return val;
   // nessuna quota con vantaggio: la linea più probabile tra quelle quotate nella fascia giocabile, poi quelle del modello
@@ -567,7 +571,7 @@ export function analyzeMatch(input) {
   const uncertain = visible.filter(s => s.type === 'player' && s.tit && !s.tit.official && s.tit.pStart < 0.8 && s.p >= 0.55).sort(better);
   const value = valueSels.filter(s => s.level !== FB.NO && !s.longshot).sort(better);
   // i 10 segnali migliori della partita (classifica unica)
-  const top10 = [...visible, ...value].filter((s, i, arr) => arr.findIndex(x => x.key === s.key) === i && ((s.odds > 1 ? s.odds : s.fair) >= minFair - 0.005 || (s.ev != null && s.ev > 0.03))).sort(better).slice(0, 10);
+  const top10 = [...visible, ...value].filter((s, i, arr) => arr.findIndex(x => x.key === s.key) === i && s.fair >= minFair - 0.005).sort(better).slice(0, 10);
 
   // ----- doppia della partita -----
   const cand = [...visible.filter(s => s.group !== 'goals' || s.p >= 0.45), ...value].filter((s, i, arr) => arr.findIndex(x => x.key === s.key) === i);

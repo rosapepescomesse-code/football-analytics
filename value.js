@@ -62,6 +62,22 @@ export function priceInfo({ p, pLow, odds, oddsOther }) {
   return out;
 }
 
+// Controllo delle quote che arrivano dall'API: una quota senza margine (es. 2,00 / 2,00) o lontanissima dalla stima
+// quasi sempre è riferita a un'altra linea o a un altro mercato. Meglio scartarla che mostrare un valore atteso falso.
+// Le quote inserite a mano non vengono mai scartate.
+export function checkApiOdds(p, odds, other) {
+  if (!(odds > 1)) return { ok: false };
+  let pBook;
+  if (other > 1) {
+    const s = 1 / odds + 1 / other;
+    if (s < 1.015) return { ok: false, reason: 'senza margine del bookmaker (non è una quota reale di quella linea)' };
+    if (s > 1.3) return { ok: false, reason: 'margine anomalo' };
+    pBook = (1 / odds) / s;
+  } else pBook = 0.95 / odds;
+  if (p != null && Math.abs(p - pBook) > 0.28) return { ok: false, reason: `troppo lontana dalla stima (${Math.round(p * 100)}% contro ${Math.round(pBook * 100)}% del bookmaker): probabilmente è di un'altra linea o di un altro mercato` };
+  return { ok: true };
+}
+
 export const relLabel = r => (r >= 0.75 ? 'alta' : r >= 0.55 ? 'media' : 'bassa');
 
 // ---------- Classi Calcio: Top · Forte · Interessante · Da evitare ----------

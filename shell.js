@@ -16,6 +16,7 @@ const SPORT_API = { calcio: 'football', nba: 'nba' };
 
 // Novità reali delle ultime versioni
 const CHANGELOG = [
+  ['12.1', 'La quota giusta minima vale sempre (prima una quota API più alta la scavalcava). Quote API senza margine o lontanissime dalla stima vengono scartate e segnalate: di solito appartengono a un\'altra linea.'],
   ['12.0', 'Nuova identità BetLab Intelligence (logo, palette, icone, banda di probabilità, pannello Sistema). Studio più diretto: massimo 10 segnali per partita, classe dai dati e dal metodo (es. duello sui falli), ammonito a parte senza classe, quote oltre 2,50 in fondo, tolta la doppia del giorno.'],
   ['11.0', 'Motore riscritto: modelli per mercato, forza delle squadre (ClubElo), GOAL/NO GOAL, ammoniti, ritardi, valore atteso sulla quota Bet365, verifica e backtest, doppie in alto.'],
   ['10.0', 'Livello dell\'avversario e precedenti nel calcolo, confronto con il mercato, ritmo NBA.'],

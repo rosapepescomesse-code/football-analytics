@@ -6,7 +6,7 @@
 import { samePlayer } from './book365-match.js';
 import { clamp, meanOf, sdOf, medianOf, Phi } from './prob.js';
 import { teamGameTotals, teamProfile, leagueBase, gameEnvironment, playerRates, roleBase, simulatePlayer, probAtLeast, distStats, hashSeed } from './nba-model.js';
-import { calibrate, priceInfo, classifyNba, relLabel, NB, levelW, bestDouble } from './value.js';
+import { calibrate, priceInfo, classifyNba, relLabel, NB, levelW, bestDouble, checkApiOdds } from './value.js';
 import { nbaStat } from './resolve.js';
 
 export const MODEL_VERSION = 'nba-12.0';
@@ -318,7 +318,7 @@ export function analyzeNba(input) {
       const inBand = ok.filter(l => l.fair >= minOdds && l.fair <= 2.2);
       const withOdds = inBand.filter(l => l.ev != null && l.ev > 0).sort((a, b) => b.ev - a.ev);
       const priced = ok.filter(l => l.apiOdds > 1);
-      const pBand = priced.filter(l => l.apiOdds >= minOdds && l.apiOdds <= 2.6);
+      const pBand = priced.filter(l => l.apiOdds >= minOdds && l.apiOdds <= 2.6 && l.fair >= minOdds - 0.005);
       const best = priced.length ? (pBand.filter(l => l.ev > 0.02).sort((a, b) => b.ev - a.ev)[0] || pBand.filter(l => l.p >= 0.42).sort((a, b) => b.p - a.p)[0] || null)
         : withOdds[0] || inBand.filter(l => l.p >= 0.45).sort((a, b) => b.p - a.p)[0] || null;
       if (best) sels.push(best);
@@ -373,7 +373,7 @@ export function analyzeNba(input) {
   const teamVis = teamSels.filter(s => s.level !== NB.NO && !s.longshot && s.p >= 0.5).sort(order);
   // al massimo 2 Fortissimo per partita e 10 segnali in classifica
   [...visible, ...teamVis].filter(s => s.level === NB.XX).sort(order).slice(2).forEach(s => { s.level = NB.F; s.why = 'già due Fortissimo in questa partita'; });
-  const top10 = [...visible, ...teamVis.slice(0, 3)].filter(s => (s.odds > 1 ? s.odds : s.fair) >= minOdds - 0.005 || (s.ev != null && s.ev > 0.03)).sort(order).slice(0, 10);
+  const top10 = [...visible, ...teamVis.slice(0, 3)].filter(s => s.fair >= minOdds - 0.005).sort(order).slice(0, 10);
   // doppia della partita (correlazioni NBA)
   const cand = [...visible.filter(s => s.kind !== 'valore'), ...teamVis.slice(0, 6)];
   for (const s of cand) { s.matchId = game.id; s.conflictKey = s.type === 'player' ? `p-${s.player.id}-${s.mkey}` : `t-${s.mkt}`; }
@@ -395,7 +395,10 @@ export function analyzeNba(input) {
 function finalizeNba(sel, userOdds) {
   sel.key = sigKey(sel);
   const u = userOdds?.get?.(sel.key);
-  sel.odds = u > 1 ? u : sel.apiOdds > 1 ? sel.apiOdds : null; sel.oddsSrc = u > 1 ? 'utente' : sel.apiOdds > 1 ? 'Bet365' : null;
+  const chk = !(u > 1) && sel.apiOdds > 1 ? checkApiOdds(sel.p, sel.apiOdds, sel.apiOther) : { ok: true };
+  if (!chk.ok) { sel.apiRejected = sel.apiOdds; sel.apiRejectWhy = chk.reason; }
+  const api = chk.ok && sel.apiOdds > 1 ? sel.apiOdds : null;
+  sel.odds = u > 1 ? u : api; sel.oddsSrc = u > 1 ? 'utente' : api ? 'Bet365' : null;
   sel.pQ = clamp(sel.p - 0.53 * (sel.p - Math.min(sel.p, sel.pLow)), 0.001, 0.999);
   Object.assign(sel, priceInfo({ p: sel.p, pLow: sel.pQ, odds: sel.odds }));
   sel.targetForte = Math.max(1.04 / sel.p, 0.98 / sel.pQ); sel.targetTop = Math.max(1.08 / sel.p, 1.02 / sel.pQ); // soglie delle classi NBA

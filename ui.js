@@ -61,7 +61,7 @@ export function oddsBox(s, key, opts = {}) {
       : `<span class="muted">Quota Bet365 facoltativa: conferma la classe e calcola il valore (conviene sopra <b>${fmt2(s.target)}</b>)</span>`)
     : `<span class="${ev >= 0.03 ? 'okc' : ev >= 0 ? 'muted' : 'badc'}">EV <b>${ev >= 0 ? '+' : ''}${Math.round(ev * 100)}%</b> · prudente ${s.evLow >= 0 ? '+' : ''}${Math.round(s.evLow * 100)}% · implicita ${pct(s.implied)}${s.pMkt != null ? ` (senza margine ${pct(s.pMkt)})` : ''} · edge ${s.edge >= 0 ? '+' : ''}${Math.round(s.edge * 100)} punti</span>`;
   return `<div class="oddsrow"><label>Quota Bet365 <input class="odds-in" data-okey="${esc(key)}" inputmode="decimal" placeholder="${s.odds && !user ? fmt2(s.odds) : 'es. 1,85'}" value="${user ? fmt2(s.odds) : ''}"></label>
-    ${s.odds && !user ? `<span class="small muted">API: <b>${fmt2(s.odds)}</b></span>` : ''}${msg}</div>`;
+    ${s.odds && !user ? `<span class="small muted">API: <b>${fmt2(s.odds)}</b></span>` : ''}${s.apiRejected && !user ? `<span class="small badc" title="${esc(s.apiRejectWhy || '')}">API ${fmt2(s.apiRejected)} scartata: ${esc(s.apiRejectWhy || 'incoerente')}. Controlla la quota su Bet365 e inseriscila.</span>` : ''}${msg}</div>`;
 }
 export function factorList(s, max = 3) {
   const pros = (s.pros || []).slice(0, max), cons = (s.cons || []).slice(0, max + 1);
@@ -232,8 +232,8 @@ export function gamesTable(games, cols, focus, k) {
 }
 
 // ---------- Aggiornamento automatico ----------
-export const APP_VERSION = '12.0';
-export const APP_DATE = '2026-12-01';
+export const APP_VERSION = '12.1';
+export const APP_DATE = '2026-12-10';
 // stato reale dell'ultimo controllo (mostrato nel pannello Sistema)
 export const update = { checkedAt: null, latest: null, error: null };
 export async function checkUpdate() {
