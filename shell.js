@@ -17,6 +17,7 @@ const SPORT_API = { calcio: 'football', nba: 'nba' };
 
 // Novità reali delle ultime versioni
 const CHANGELOG = [
+  ['13.1', 'Torna l\'interfaccia della 12: restano il nuovo motore (classi di valore solo con quota reale, Candidato A/B/C, tre indicatori), lo scanner con filtri e la verifica con intervalli di confidenza.'],
   ['13.0', 'Valore separato dalla probabilità: classi Fortissimo · Molto forte · Forte · Interessante solo con una quota reale verificata; senza quota la selezione è un Candidato statistico (grado A/B/C). Tre indicatori in ogni scheda (probabilità, affidabilità, valore). Scanner senza numero fisso, con vista selettiva e filtri su valore atteso, vantaggio, affidabilità e formazioni ufficiali. Verifica con intervalli di confidenza e tabella per competizione. Interfaccia ridisegnata come terminale di analisi, cruscotto con rendimento reale del modello.'],
   ['12.1', 'La quota giusta minima vale sempre (prima una quota API più alta la scavalcava). Quote API senza margine o lontanissime dalla stima vengono scartate e segnalate: di solito appartengono a un\'altra linea.'],
   ['12.0', 'Nuova identità BetLab Intelligence (logo, palette, icone, banda di probabilità, pannello Sistema). Studio più diretto: massimo 10 segnali per partita, classe dai dati e dal metodo (es. duello sui falli), ammonito a parte senza classe, quote oltre 2,50 in fondo, tolta la doppia del giorno.'],
