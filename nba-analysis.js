@@ -6,10 +6,10 @@
 import { samePlayer } from './book365-match.js';
 import { clamp, meanOf, sdOf, medianOf, Phi } from './prob.js';
 import { teamGameTotals, teamProfile, leagueBase, gameEnvironment, playerRates, roleBase, simulatePlayer, probAtLeast, distStats, hashSeed } from './nba-model.js';
-import { calibrate, priceInfo, classifyNba, relLabel, NB, levelW, bestDouble, checkApiOdds } from './value.js';
+import { calibrate, priceInfo, classifyNba, relLabel, NB, levelW, rankW, bestDouble, checkApiOdds } from './value.js';
 import { nbaStat } from './resolve.js';
 
-export const MODEL_VERSION = 'nba-12.0';
+export const MODEL_VERSION = 'nba-13.0';
 export const isFinished = g => g.status?.short === 3 || g.status?.long === 'Finished';
 const n0 = v => (v == null || v === '' ? 0 : parseFloat(v) || 0);
 const nOrNull = v => (v == null || v === '' ? null : Number.isFinite(parseFloat(v)) ? parseFloat(v) : null);
@@ -305,7 +305,7 @@ export function analyzeNba(input) {
           player: { id: pl.pid, name: pl.name }, team: pl.team, role: pl.role, p, pLow: Math.min(lo, p), pHigh: Math.max(hi, p), pModel: raw,
           proj: st.mean, median: st.median, sd: st.sd, p10: st.p10, p90: st.p90, mins: pl.mins, win: { h5, n5: Math.min(5, vals.length), h10, n10: Math.min(10, vals.length), h15, n15: vals.length },
           seasonAvg: meanOf(pl.last.map(r => nbaStat(r, mk))), avg5: meanOf(vals.slice(0, 5)), avg10: meanOf(vals.slice(0, 10)),
-          relBase, cons, pros, agree, games: pl.games, series: vals.slice(0, 10).reverse(), thr: k, spec: { type: 'player', pid: pl.pid, mkey: mk, k }, opp: pl.opp, status: pl.status,
+          relBase, cons, pros, agree, restrict: !!pl.restrict, cvMin: pl.cvMin, games: pl.games, series: vals.slice(0, 10).reverse(), thr: k, spec: { type: 'player', pid: pl.pid, mkey: mk, k }, opp: pl.opp, status: pl.status,
         };
         finalizeNba(sel, userOdds);
         sel.text = `Proiezione ${fmt(st.mean)} ${def.unit} (mediana ${fmt(st.median)}, 80% tra ${fmt(st.p10)} e ${fmt(st.p90)}) in ≈${Math.round(pl.mins.mean)}'. Ultime 5 ${fmt(sel.avg5)} · ultime 10 ${fmt(sel.avg10)} · stagione ${fmt(sel.seasonAvg)}. Probabilità ${pct(sel.p)} (intervallo ${pct(sel.pLow)}–${pct(sel.pHigh)}).`;
@@ -366,7 +366,7 @@ export function analyzeNba(input) {
   const visible = shown.filter(s => s.level !== NB.NO && !s.longshot);
   const byMarket = {};
   for (const s of visible) (byMarket[s.mkey] ||= []).push(s);
-  const order = (a, b) => (levelW(b.level) - levelW(a.level)) || (Math.round(b.p * 100) - Math.round(a.p * 100)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.rel - a.rel);
+  const order = (a, b) => (rankW(b) - rankW(a)) || (Math.round(b.p * 100) - Math.round(a.p * 100)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.rel - a.rel);
   for (const k of Object.keys(byMarket)) byMarket[k].sort(order);
   const best = [...visible, ...teamSels].filter(s => levelW(s.level) >= 4).sort(order);
   const avoid = sels.filter(s => s.hidden || s.level === NB.NO).sort((a, b) => b.p - a.p).slice(0, 10);
@@ -405,7 +405,11 @@ function finalizeNba(sel, userOdds) {
   const majors = sel.cons.filter(c => c.sev === 'major').length, minors = sel.cons.length - majors;
   sel.rel = clamp(sel.relBase - 0.07 * minors - 0.22 * majors, 0, 1);
   sel.relLabel = relLabel(sel.rel);
-  const c = classifyNba({ p: sel.p, ev: sel.ev, evLow: sel.evLow, rel: sel.rel, cons: sel.cons, agree: sel.agree, fair: sel.fair, win: sel.win });
+  // minuti incerti (limitazione, rientro, ruolo cambiato): mai una classe alta
+  const pPlay = sel.status ? sel.status.pPlay : 1;
+  const cap = sel.type === 'player' && (sel.restrict || pPlay < 0.85 || sel.cvMin > 0.35) ? (pPlay < 0.7 ? 'Interessante' : 'Forte') : null;
+  const c = classifyNba({ p: sel.p, ev: sel.ev, evLow: sel.evLow, edge: sel.edge, rel: sel.rel, cons: sel.cons, agree: sel.agree, fair: sel.fair, win: sel.win, cap });
+  sel.stat = c.stat || null;
   sel.level = c.level; sel.why = c.why || null; sel.pending = !!c.pending; sel.longshot = !!c.longshot;
   sel.score = sel.ev != null ? Math.round(clamp(55 + 320 * sel.ev, 0, 100)) : Math.round(clamp(100 * (0.55 * sel.p + 0.45 * sel.rel) - 6 * minors, 0, 100));
   return sel;

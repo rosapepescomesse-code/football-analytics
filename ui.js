@@ -15,8 +15,8 @@ const KEY = 'fa-settings';
 export function getSettings() {
   let s = {};
   try { s = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* vuoto */ }
-  const lv = { mf: 'strong', buona: 'all' }[s.level] || s.level || 'all';
-  return { minOdds: s.minOdds2 || 1.5, minFair: s.minFair2 || 1.5, level: lv, fbMarket: s.fbMarket || 'all', nbaMarket: s.nbaMarket || 'all', sort: s.sort || 'ev', nbaLevel: s.nbaLevel || 'all' };
+  const lv = { buona: 'all' }[s.level] || s.level || 'all';
+  return { minOdds: s.minOdds2 || 1.3, minFair: s.minFair2 || 1.3, scan: { view: 'sel', minEv: 0, minEdge: 0, minRel: 0.55, onlyLineup: false, ...(s.scan || {}) }, level: lv, fbMarket: s.fbMarket || 'all', nbaMarket: s.nbaMarket || 'all', sort: s.sort || 'ev', nbaLevel: s.nbaLevel || 'all' };
 }
 export function saveSettings(patch) {
   const s = { ...getSettings(), ...patch };
@@ -26,24 +26,47 @@ export function saveSettings(patch) {
 }
 
 // ---------- Classi ----------
-const LVL_CLS = { Top: 'top', Fortissimo: 'top', 'Molto forte': 'mf', Forte: 'f', Medio: 'b', Buona: 'b', Interessante: 'int', 'Da evitare': 'no' };
+// Classi di valore (con quota reale): Fortissimo · Molto forte · Forte · Interessante · Da evitare.
+// Senza quota: "Candidato" con grado statistico A/B/C (forza dei dati, non valore).
+const LVL_CLS = { Top: 'top', Fortissimo: 'top', 'Molto forte': 'mf', Forte: 'f', Medio: 'b', Buona: 'b', Interessante: 'int', Candidato: 'cand', 'Da evitare': 'no' };
 export const pillClass = l => LVL_CLS[l] || 'int';
-export const pill = (l, pending = false) => `<span class="pill ${pillClass(l)}">${l === 'Top' || l === 'Fortissimo' ? icon('gem') : l === 'Da evitare' ? icon('ban') : ''}${esc(l)}${pending ? `<span class="pend" title="Manca la quota Bet365: la classe è provvisoria">${icon('hourglass')}quota</span>` : ''}</span>`;
-const W = { Top: 5, Fortissimo: 5, 'Molto forte': 4, Forte: 4, Medio: 3, Buona: 2, Interessante: 2, 'Da evitare': 0 };
-// filtro: all = tutto tranne "da evitare" · avoid = anche da evitare · strong = Forte e sopra · medio (NBA) · top = solo Top/Fortissimo
+export const pill = (l, pending = false, stat = null) => l === 'Candidato'
+  ? `<span class="pill cand" title="Candidato statistico: manca una quota reale, il valore non è verificato. Grado ${stat || '–'} = forza dei dati">Candidato${stat ? `<b class="grade g-${stat}">${stat}</b>` : ''}</span>`
+  : `<span class="pill ${pillClass(l)}">${l === 'Top' || l === 'Fortissimo' ? icon('gem') : l === 'Da evitare' ? icon('ban') : ''}${esc(l)}${pending ? `<span class="pend" title="Manca la quota Bet365: la classe è provvisoria">${icon('hourglass')}quota</span>` : ''}</span>`;
+const W = { Top: 6, Fortissimo: 6, 'Molto forte': 5, Forte: 4, Medio: 3, Buona: 2, Interessante: 2, Candidato: 1.5, 'Da evitare': 0 };
+// filtro: all = tutto tranne "da evitare" · avoid = anche da evitare · strong = Forte e sopra · mf = Molto forte e sopra · top = solo Fortissimo
 export function applyLevel(level, f) {
   const w = W[level] ?? 1;
   if (f === 'avoid') return true;
-  if (f === 'top') return w >= 5;
+  if (f === 'top') return w >= 6;
+  if (f === 'mf') return w >= 5;
   if (f === 'strong') return w >= 4;
   if (f === 'medio') return w >= 3;
+  if (f === 'value') return w >= 2 && level !== 'Candidato';
   return w > 0;
 }
 export function levelSeg(cur, sport) {
-  const opts = sport === 'nba'
-    ? [['all', 'Tutte'], ['medio', 'Medio +'], ['strong', 'Forte +'], ['top', 'Fortissimo'], ['avoid', '+ Da evitare']]
-    : [['all', 'Tutte'], ['strong', 'Top e Forte'], ['top', 'Solo Top'], ['avoid', '+ Da evitare']];
+  const opts = [['all', 'Tutte'], ['value', 'Con quota'], ['strong', 'Forte +'], ['mf', 'Molto forte +'], ['top', 'Fortissimo'], ['avoid', '+ Da evitare']];
   return `<div class="seg">${opts.map(([v, l]) => `<button data-lvl="${v}" class="${cur === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+}
+
+// ---------- Tre indicatori separati: probabilità · affidabilità · valore ----------
+// Probabilità = quanto è probabile l'evento (barra + intervallo all'80%). Affidabilità = qualità dei dati (0–1).
+// Valore = valore atteso con una quota reale verificata; senza quota non viene calcolato.
+export function meters(s) {
+  if (s == null || s.p == null) return '';
+  const w = v => `${Math.round(Math.max(0, Math.min(1, v)) * 1000) / 10}%`;
+  const lo = s.pLow ?? s.p, hi = s.pHigh ?? s.p;
+  const rel = s.rel ?? null, ev = s.ev;
+  const evW = ev == null ? 0 : Math.min(1, Math.abs(ev) / 0.2) * 50;
+  const evCls = ev == null ? '' : ev >= 0.03 ? 'pos' : ev >= 0 ? 'neu' : 'neg';
+  return `<div class="meters">
+    <div class="mtr" title="Probabilità stimata dell'evento; fascia = intervallo all'80%"><span class="ml">Probabilità</span><span class="mb"><i class="band" style="left:${w(lo)};width:${w(hi - lo)}"></i><i class="fill" style="width:${w(s.p)}"></i></span><b>${pct(s.p)}</b></div>
+    ${rel != null ? `<div class="mtr" title="Qualità dei dati: campione, livello avversari, coerenza, contraddizioni"><span class="ml">Affidabilità</span><span class="mb"><i class="fill r-${s.relLabel || 'media'}" style="width:${w(rel)}"></i></span><b class="r-${s.relLabel || 'media'}">${esc(s.relLabel || '')}</b></div>` : ''}
+    <div class="mtr" title="Valore atteso = probabilità × quota − 1, solo con una quota reale"><span class="ml">Valore</span>${ev == null
+      ? `<span class="mna">nessuna quota verificata · conviene da <b>${fmt2(s.target)}</b></span>`
+      : `<span class="mb ev"><i class="mid"></i><i class="fill ${evCls}" style="${ev >= 0 ? 'left:50%' : `left:${50 - evW}%`};width:${evW}%"></i></span><b class="${evCls}">${ev >= 0 ? '+' : ''}${Math.round(ev * 100)}%</b>`}</div>
+  </div>`;
 }
 
 // ---------- Quota Bet365, valore atteso ----------
@@ -232,8 +255,8 @@ export function gamesTable(games, cols, focus, k) {
 }
 
 // ---------- Aggiornamento automatico ----------
-export const APP_VERSION = '12.1';
-export const APP_DATE = '2026-12-10';
+export const APP_VERSION = '13.0';
+export const APP_DATE = '2026-12-15';
 // stato reale dell'ultimo controllo (mostrato nel pannello Sistema)
 export const update = { checkedAt: null, latest: null, error: null };
 export async function checkUpdate() {

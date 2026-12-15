@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>BetLab Intelligence · NBA</title>
-  <script>try{if(sessionStorage.getItem('bl-splash'))document.documentElement.classList.add('no-splash')}catch(e){}</script>
+  <script>document.documentElement.classList.add('no-splash')</script>
   <link rel="preload" href="/fonts/archivo.woff" as="font" type="font/woff" crossorigin />
-  <link rel="stylesheet" href="style.css?v=12.1" />
+  <link rel="stylesheet" href="style.css?v=13.0" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
@@ -42,6 +42,11 @@
       <a href="index.html"><svg class="i " aria-hidden="true"><use href="#i-ball"/></svg><span>Calcio</span></a>
       <a href="nba.html" class="active" aria-current="page"><svg class="i " aria-hidden="true"><use href="#i-hoop"/></svg><span>NBA</span></a>
     </nav>
+    <nav class="view-nav" aria-label="Sezioni">
+      <button type="button" data-goto="picker" class="on"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg><span>Partite</span></button>
+      <button type="button" data-goto="scanner"><svg class="i" aria-hidden="true"><use href="#i-radar"/></svg><span>Scanner</span></button>
+      <button type="button" data-goto="lab"><svg class="i" aria-hidden="true"><use href="#i-flask"/></svg><span>Verifica</span></button>
+    </nav>
     <div class="topbar-right">
       <button id="net-chip" class="chip net" type="button" title="Stato della connessione e richieste API rimaste oggi"><i class="dot"></i><span id="quota">Online</span></button>
       <button id="basket-btn" class="ghost slip-btn" type="button" aria-label="Selezioni"><svg class="i " aria-hidden="true"><use href="#i-slip"/></svg><span class="lbl">Selezioni</span><span id="basket-count" class="count">0</span></button>
@@ -51,31 +56,33 @@
   </header>
 
   <main>
-    <section id="picker" class="console">
-      <div class="horizon" aria-hidden="true"></div>
-      <div class="hero panel">
-        <div class="hero-head">
-          <h1>Studio partita</h1>
-          <p class="muted">Scegli la notte (orario italiano) e tocca la partita.</p>
-        </div>
+    <section id="picker" class="console dash">
+      <div class="dash-bar panel">
+        <div class="dash-title"><h1>Studio partita</h1><p class="muted small">Scegli la notte (orario italiano) e tocca la partita.</p></div>
         <div class="row">
           <label class="field"><span>Notte</span><input type="date" id="date" /></label>
           <label class="field grow"><span>Cerca</span><input type="search" id="search" placeholder="Cerca squadra…" /></label>
         </div>
         <div class="toggles"></div>
-        <div class="picker-actions"><span class="pa-btns">
-          <button id="scan-btn" class="cmd" type="button"><svg class="i " aria-hidden="true"><use href="#i-radar"/></svg><span><b>Scanner della notte</b><small>Tutte le partite della notte in un colpo</small></span></button>
-          <button id="lab-btn" class="cmd" type="button"><svg class="i " aria-hidden="true"><use href="#i-flask"/></svg><span><b>Verifica modello</b><small>Registro, calibrazione e backtest</small></span></button>
-        </span></div>
         <div id="pass-box" class="row hidden">
           <input type="password" id="pass" placeholder="Password del sito" />
           <button id="pass-save" type="button">Entra</button>
         </div>
-        <dl class="engine" id="engine-readout"></dl>
       </div>
-      <div class="list panel">
-        <div class="list-head" id="list-head">Partite della notte</div>
-        <div id="fixtures" class="fixtures"></div>
+      <div class="dash-grid">
+        <div class="list panel">
+          <div class="list-head" id="list-head">Partite della notte</div>
+          <div id="fixtures" class="fixtures"></div>
+        </div>
+        <aside class="dash-side">
+          <div class="panel side-tools"><div class="picker-actions"><span class="pa-btns">
+          <button id="scan-btn" class="cmd" type="button"><svg class="i " aria-hidden="true"><use href="#i-radar"/></svg><span><b>Scanner della notte</b><small>Tutte le partite della notte in un colpo</small></span></button>
+          <button id="lab-btn" class="cmd" type="button"><svg class="i " aria-hidden="true"><use href="#i-flask"/></svg><span><b>Verifica modello</b><small>Registro, calibrazione e backtest</small></span></button>
+        </span></div></div>
+          <div class="panel side-box" id="dash-model"></div>
+          <div class="panel side-box" id="dash-recent"></div>
+          <div class="panel side-box" id="dash-data"><h4>Stato dati e motore</h4><dl class="engine" id="engine-readout"></dl></div>
+        </aside>
       </div>
     </section>
     <section id="scanner" class="hidden"></section>
@@ -85,6 +92,6 @@
 
   <aside id="basket" class="drawer hidden"></aside>
 
-  <script type="module" src="nba.js?v=12.1"></script>
+  <script type="module" src="nba.js?v=13.0"></script>
 </body>
 </html>

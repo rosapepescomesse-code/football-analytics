@@ -19,7 +19,10 @@ export const ZONE_NAME = { D: 'difensori', M: 'centrocampisti', F: 'attaccanti',
 const fmt = v => String(Math.round(v * 10) / 10).replace('.', ',');
 
 export function playerPool(teamId, fixtures) {
-  const withP = fixtures.filter(fx => (fx.players?.[teamId] || []).length);
+  // Dato mancante ≠ zero: se in una partita nessun giocatore della squadra ha duelli, contrasti, tiri o falli,
+  // API-Football non ha coperto le statistiche individuali di quel match (non è una partita "a zero"): la escludo.
+  const covered = fx => (fx.players?.[teamId] || []).some(p => (p.duels || 0) + (p.tkl || 0) + (p.shots || 0) + (p.foulsC || 0) + (p.foulsD || 0) + (p.keyP || 0) > 0);
+  const withP = fixtures.filter(fx => (fx.players?.[teamId] || []).length && covered(fx));
   const pool = new Map();
   withP.forEach((fx, idx) => {
     const isHome = fx.home.id === teamId;

@@ -17,12 +17,12 @@ import { PLAYER_MARKETS, projectPlayers, playerLineProb, squad, zoneBaselines, r
 import { cardsModule } from './fb-cards.js';
 import { streaksModule } from './fb-streaks.js';
 import { samePlayer } from './book365-match.js';
-import { calibrate, priceInfo, classifyFb, relLabel, FB, LEVEL_W, levelW, bestDouble, LONGSHOT, checkApiOdds } from './value.js';
+import { calibrate, priceInfo, classifyFb, relLabel, FB, LEVEL_W, levelW, rankW, bestDouble, LONGSHOT, checkApiOdds } from './value.js';
 import { clamp, meanOf, nbAtLeast, nbMedian } from './prob.js';
 
 export { FINISHED, TEAM_METRICS, compactFixture, gridFromLineups, slimFixture, PLAYER_MARKETS, LEVEL_W };
 export const LEVELS = FB;
-export const MODEL_VERSION = 'calcio-12.0';
+export const MODEL_VERSION = 'calcio-13.0';
 export const r1 = v => Math.round(v * 10) / 10;
 const fmt = v => String(r1(v)).replace('.', ',');
 const pct = p => Math.round(p * 100) + '%';
@@ -195,19 +195,25 @@ function finalize(sel, ctx) {
   // scenario prudente (25° percentile dell'incertezza): serve a verificare che il valore regga anche se la stima è un po' ottimista
   sel.pQ = clamp(sel.p - 0.53 * (sel.p - Math.min(sel.p, sel.pLow ?? sel.p)), 0.001, 0.999);
   Object.assign(sel, priceInfo({ p: sel.p, pLow: sel.pQ, odds: sel.odds, oddsOther: sel.oddsOther }));
+  // calibrazione storica di questo mercato peggiorata (pendenza < 0,8 = probabilità troppo estreme): meno fiducia
+  const fam = String(sel.family || ''), cf = ctx.calib && (ctx.calib[fam] || ctx.calib[fam.split(':')[0]]);
+  if (cf && cf.n >= 150 && cf.b < 0.8 && !sel.cons.some(c => c.calib)) sel.cons.push({ sev: 'minor', calib: true, text: `calibrazione storica di questo mercato debole (pendenza ${cf.b.toFixed(2).replace('.', ',')} su ${cf.n} esiti): stime troppo sicure in passato` });
   const majors = sel.cons.filter(c => c.sev === 'major').length, minors = sel.cons.length - majors;
   sel.rel = clamp((sel.relBase ?? 0.6) - 0.07 * minors - 0.22 * majors, 0, 1);
   sel.relLabel = relLabel(sel.rel);
   const win = sel.win || (sel.raw ? { h10: sel.raw.h, n10: sel.raw.n } : null);
   if (sel.type === 'team' && sel.fo && !sel.method) sel.method = teamMethod(sel);
-  const c = classifyFb({ p: sel.p, ev: sel.ev, evLow: sel.evLow, rel: sel.rel, cons: sel.cons, fair: sel.fair, method: sel.method, win });
-  sel.level = c.level; sel.why = c.why || null; sel.pending = !!c.pending; sel.longshot = !!c.longshot;
+  // titolarità non confermata: mai una classe alta
+  const t = sel.tit;
+  const cap = t && !t.official ? (t.pStart >= 0.85 ? null : t.pStart >= 0.7 ? 'Forte' : 'Interessante') : null;
+  const c = classifyFb({ p: sel.p, ev: sel.ev, evLow: sel.evLow, edge: sel.edge, rel: sel.rel, cons: sel.cons, fair: sel.fair, method: sel.method, win, cap });
+  sel.level = c.level; sel.stat = c.stat || null; sel.why = c.why || null; sel.pending = !!c.pending; sel.longshot = !!c.longshot;
   const mBonus = sel.method ? 6 * sel.method.score - 6 : 0;
   sel.score = sel.ev != null ? Math.round(clamp(55 + 320 * sel.ev + mBonus, 0, 100)) : Math.round(clamp(100 * (0.55 * sel.p + 0.45 * sel.rel) - 6 * minors + mBonus, 0, 100));
   return sel;
 }
 // classifica: prima la classe, poi a parità di classe la probabilità più alta (a pari probabilità: valore, poi affidabilità)
-const better = (a, b) => (levelW(b.level) - levelW(a.level)) || (Math.round(b.p * 100) - Math.round(a.p * 100)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.rel - a.rel);
+const better = (a, b) => (rankW(b) - rankW(a)) || (Math.round(b.p * 100) - Math.round(a.p * 100)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.rel - a.rel);
 
 // Scegli la linea da mostrare: con quote → valore atteso più alto; senza → la più probabile che paga almeno la quota giusta minima
 // Linea proposta: nella fascia di quota giusta [minFair, MAX_FAIR] (default 1,50–2,20), la più probabile.
@@ -479,7 +485,7 @@ export function analyzeMatch(input) {
           else if (hh === 0) cons.push({ sev: 'minor', text: `precedenti contro questo avversario: 0/${mm.hVals.length}` });
         }
         const method = studyMethod(mk, k, mm, pr, win);
-        const pctx = method ? `${pr.name}${pr.pos ? ` (${({ G: 'portiere', D: 'difensore', M: 'centrocampista', F: 'attaccante' })[pr.pos] || pr.pos})` : ''}: ${method.items.map(x => x.text).join('; ')}.` : null;
+        const pctx = method ? `${pr.name}${pr.pos ? ` (${({ G: 'portiere', D: 'difensore', M: 'centrocampista', F: 'attaccante' })[typeof pr.pos === 'object' ? pr.pos?.zone : pr.pos] || ''})`.replace(' ()', '') : ''}: ${method.items.map(x => x.text).join('; ')}.` : null;
         if (method) { if (method.score >= 2) pros.unshift(`metodo ${method.score}/3: ${method.items.filter(x => x.ok).map(x => x.short).join(' · ')}`); }
         if (mm.refv != null && (mk === 'foulsC' || mk === 'foulsD')) { if (mm.refv > 0) pros.push('arbitro che fischia sopra la media'); else if (mm.refv < 0) cons.push({ sev: 'minor', text: 'arbitro che fischia sotto la media' }); }
         const sel = finalize({
@@ -563,7 +569,7 @@ export function analyzeMatch(input) {
     .filter((s, i, arr) => arr.findIndex(x => x.key === s.key) === i).sort((a, b) => (b.p * b.rel) - (a.p * a.rel)).slice(0, 4);
   const visible = shown.filter(s => s.level !== FB.NO && !s.longshot);
   // al massimo 2 Top per partita: gli altri restano Forte
-  visible.filter(s => s.level === FB.TOP).sort(better).slice(2).forEach(s => { s.level = FB.F; s.why = 'già due Top in questa partita'; });
+  visible.filter(s => s.level === FB.XX).sort(better).slice(2).forEach(s => { s.level = FB.MF; s.why = 'già due Fortissimo in questa partita'; });
   const best = visible.filter(s => levelW(s.level) >= 4).sort(better);
   const byPrio = {};
   for (const s of visible) (byPrio[s.prio] ||= []).push(s);
