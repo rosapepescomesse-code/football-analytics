@@ -9,7 +9,7 @@ import { teamGameTotals, teamProfile, leagueBase, gameEnvironment, playerRates, 
 import { calibrate, priceInfo, classifyNba, relLabel, NB, levelW, rankW, bestDouble, checkApiOdds } from './value.js';
 import { nbaStat } from './resolve.js';
 
-export const MODEL_VERSION = 'nba-13.0';
+export const MODEL_VERSION = 'nba-13.2';
 export const isFinished = g => g.status?.short === 3 || g.status?.long === 'Finished';
 const n0 = v => (v == null || v === '' ? 0 : parseFloat(v) || 0);
 const nOrNull = v => (v == null || v === '' ? null : Number.isFinite(parseFloat(v)) ? parseFloat(v) : null);

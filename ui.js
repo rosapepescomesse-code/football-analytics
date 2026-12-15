@@ -255,7 +255,7 @@ export function gamesTable(games, cols, focus, k) {
 }
 
 // ---------- Aggiornamento automatico ----------
-export const APP_VERSION = '13.1';
+export const APP_VERSION = '13.2';
 export const APP_DATE = '2026-12-15';
 // stato reale dell'ultimo controllo (mostrato nel pannello Sistema)
 export const update = { checkedAt: null, latest: null, error: null };

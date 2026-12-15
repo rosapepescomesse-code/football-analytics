@@ -1,3 +1,4 @@
+import { checkPass, fetchT } from './_lib.js';
 // Funzione server (Vercel): tramite verso API-NBA, stessa chiave di API-Football.
 const ALLOWED = new Set(['games', 'players/statistics', 'status']);
 
@@ -6,9 +7,7 @@ export default async function handler(req, res) {
   if (!key) return res.status(500).json({ error: 'Chiave API mancante: imposta API_FOOTBALL_KEY su Vercel.' });
 
   const pass = process.env.APP_PASSWORD;
-  if (pass && req.headers['x-app-pass'] !== pass) {
-    return res.status(401).json({ error: 'Password errata o mancante.' });
-  }
+  if (!checkPass(req, res)) return;
 
   const { path, ...query } = req.query || {};
   if (!ALLOWED.has(path)) return res.status(400).json({ error: 'Richiesta non consentita.' });
@@ -17,7 +16,7 @@ export default async function handler(req, res) {
   for (const [k, v] of Object.entries(query)) url.searchParams.set(k, String(v));
 
   try {
-    const r = await fetch(url, { headers: { 'x-apisports-key': key } });
+    const r = await fetchT(url, { headers: { 'x-apisports-key': key } });
     const body = await r.json();
     const remaining = r.headers.get('x-ratelimit-requests-remaining');
     if (remaining != null) res.setHeader('x-quota-remaining', remaining);

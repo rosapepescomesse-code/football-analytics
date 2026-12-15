@@ -12,7 +12,10 @@ export const LEVEL_W = { Top: 6, Fortissimo: 6, 'Molto forte': 5, Forte: 4, Medi
 export const levelW = l => LEVEL_W[l] ?? 1;
 export const STAT_W = { A: 0.85, B: 0.6, C: 0.1 }; // Candidato A sopra un Interessante già quotato senza vantaggio
 // ordine dentro la stessa classe: i candidati A prima dei B
-export const rankW = s => levelW(s.level) + (s.level === 'Candidato' ? STAT_W[s.stat] || 0 : 0);
+// v13.2: un "Interessante" con prezzo vero e valore atteso ≥ +2% sta sopra un Candidato senza quota
+// (prima una quota inserita dall'utente con valore poteva far sparire la selezione dalla classifica).
+export const rankW = s => levelW(s.level) + (s.level === 'Candidato' ? STAT_W[s.stat] || 0 : 0)
+  + (s.level === 'Interessante' && s.odds > 1 && s.ev >= 0.02 ? 0.5 : 0);
 
 // Classe di valore da una quota reale. stat = grado statistico (A/B/C), cap = tetto per titolarità incerta.
 // Soglie: EV = p·quota − 1; EV prudente con la probabilità del 25° percentile; edge = p − probabilità del bookmaker senza margine.

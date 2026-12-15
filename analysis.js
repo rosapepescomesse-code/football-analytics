@@ -22,7 +22,7 @@ import { clamp, meanOf, nbAtLeast, nbMedian } from './prob.js';
 
 export { FINISHED, TEAM_METRICS, compactFixture, gridFromLineups, slimFixture, PLAYER_MARKETS, LEVEL_W };
 export const LEVELS = FB;
-export const MODEL_VERSION = 'calcio-13.0';
+export const MODEL_VERSION = 'calcio-13.2';
 export const r1 = v => Math.round(v * 10) / 10;
 const fmt = v => String(r1(v)).replace('.', ',');
 const pct = p => Math.round(p * 100) + '%';
