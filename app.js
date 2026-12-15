@@ -1,9 +1,9 @@
 import { analyzeMatch, parseOdds, compactFixture, gridFromLineups, FINISHED, TEAM_METRICS, sigKey, PLAYER_MARKETS, slimFixture, PRIO_LABEL, MODEL_VERSION, rhoFb } from './analysis.js';
-import { limit, resetExpanded, getSettings, saveSettings, terminal, countUp, num, bars, openModal, closeModal, gamesTable, fxLayer, motion, applyLevel, pill, pillClass, factorList, oddsBox, levelSeg, bindMore, icon, probGauge, methodChips, longPill, meters } from './ui.js';
+import { limit, resetExpanded, getSettings, saveSettings, terminal, countUp, num, bars, openModal, closeModal, gamesTable, fxLayer, motion, applyLevel, pill, pillClass, factorList, oddsBox, levelSeg, bindMore, icon, probGauge, methodChips, longPill } from './ui.js';
 import { initShell, readyEvent } from './shell.js';
 import { bet365Football } from './book365.js';
 import { store, callApi, register, inSlip, toggle, initSlip, labelOf, userOdds, setUserOdds } from './slip.js';
-import { bestDouble, levelW, rankW } from './value.js';
+import { bestDouble, levelW } from './value.js';
 import { logPreds } from './predlog.js';
 import { openLab } from './lab.js';
 
@@ -285,7 +285,7 @@ function recompute() {
 function logMatch(fx, res) {
   const items = [...res.visible, ...res.avoid, ...res.goals.sels, ...res.cards.slice(0, 10)].filter((s, i, a) => a.findIndex(x => x.key === s.key) === i).map(s => ({
     id: `calcio|${fx.fixture.id}|${s.key}`, sport: 'calcio', matchId: fx.fixture.id, match: `${fx.teams.home.name} – ${fx.teams.away.name}`, kickoff: fx.fixture.date,
-    homeId: fx.teams.home.id, awayId: fx.teams.away.id, league: fx.league?.name || null, family: s.family, level: s.level, stat: s.stat || null, edge: s.edge ?? null, p: s.p, pModel: s.pModel, pQ: s.pQ, pLow: s.pLow, pHigh: s.pHigh, fair: s.fair,
+    homeId: fx.teams.home.id, awayId: fx.teams.away.id, family: s.family, level: s.level, p: s.p, pModel: s.pModel, pQ: s.pQ, pLow: s.pLow, pHigh: s.pHigh, fair: s.fair,
     odds: s.odds, oddsSrc: s.oddsSrc, ev: s.ev, rel: s.rel, label: labelOf(s), spec: s.spec, shown: !s.hidden && s.level !== 'Da evitare', version: MODEL_VERSION,
   }));
   logPreds(items);
@@ -465,14 +465,17 @@ function selCard(s, i = 0, fx = current.fx, tag = '', opts = {}) {
   return `
     <div class="sig lvl-${pillClass(s.level)}" style="--i:${i}">${fxLayer(null, s.level)}${head}${kindTag}
       <div class="sig-head ${s.type === 'player' ? 'clickable' : ''}" ${s.type === 'player' ? `data-detail="${esc(key)}"` : ''}>${photo}
-        <div class="who"><b>${esc(titleOf(s))}${s.type === 'player' ? ` <span class="info" title="Tocca per le ultime partite">${icon('info')}</span>` : ''}</b><span class="muted small">${esc(subOf(s))}</span></div>${opts.noClass ? '<span class="pill card">Ammonito</span>' : s.longshot ? longPill() : pill(s.level, s.pending, s.stat)}</div>
-      <div class="line"><span>${esc(lineOf(s))}</span><span class="px"><span class="fair" title="Quota giusta = 1 / probabilità">${f2(s.fair)}</span>${s.odds ? `<span class="odds" title="Quota ${esc(s.oddsSrc || '')}">${f2(s.odds)}</span>` : ''}</span></div>
-      ${meters(s)}
+        <div class="who"><b>${esc(titleOf(s))}${s.type === 'player' ? ` <span class="info" title="Tocca per le ultime partite">${icon('info')}</span>` : ''}</b><span class="muted small">${esc(subOf(s))}</span></div>${opts.noClass ? '<span class="pill card">Ammonito</span>' : s.longshot ? longPill() : pill(s.level, s.pending)}</div>
+      <div class="line">${esc(lineOf(s))} <span class="fair" title="Quota giusta = 1 / probabilità">${f2(s.fair)}</span></div>
+      <div class="probrow"><span><b>${pct(s.p)}</b> probabilità</span><span class="muted">intervallo ${pct(s.pLow)}–${pct(s.pHigh)}</span><span class="rel rel-${s.relLabel}">affidabilità ${s.relLabel}</span></div>
       ${s.context ? `<div class="ctx">${icon('info')}<span>${esc(s.context)}</span></div>` : ''}
-      ${factorList(s, 2)}
+      ${probGauge(s)}
+      ${methodChips(s)}
       ${oddsBox(s, key, opts)}
+      ${prim}
+      ${factorList(s)}
+      ${bars(s.series, s.thr, s.dir)}
       <details class="calc"><summary>Dettagli del calcolo</summary>
-        ${probGauge(s)}${methodChips(s)}${prim}${bars(s.series, s.thr, s.dir)}
         ${boxes}${ladder}<div class="small">${esc(s.text || '')}</div>
         ${s.why && !opts.noClass ? `<div class="small muted">Classe: ${esc(s.why)}</div>` : ''}
       </details>
@@ -505,7 +508,7 @@ function filtered(items) {
   let l = items.filter(x => applyLevel(x.level, s.level));
   if (FB_MKTS.includes(s.fbMarket)) l = l.filter(x => mktOf(x) === s.fbMarket);
   if (s.sort === 'p') l = [...l].sort((a, b) => b.p - a.p);
-  else l = [...l].sort((a, b) => (rankW(b) - rankW(a)) || (Math.round(b.p * 100) - Math.round(a.p * 100)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.rel - a.rel));
+  else l = [...l].sort((a, b) => (levelW(b.level) - levelW(a.level)) || (Math.round(b.p * 100) - Math.round(a.p * 100)) || ((b.ev ?? -9) - (a.ev ?? -9)) || (b.rel - a.rel));
   return l;
 }
 const section = (title, items, empty, note = '', max = 6) => {
@@ -526,7 +529,7 @@ function studioTab(res) {
   const out = [];
   const top = filtered(res.top10);
   out.push(`<h3 class="section-title">${icon('podium')}Le migliori ${Math.min(10, res.top10.length) || ''} selezioni</h3>
-    <p class="small muted">Fino a 10 selezioni, ordinate per classe di valore e poi per probabilità. Con una quota reale la classe misura il valore (Fortissimo → Interessante); senza quota è un Candidato statistico (A/B/C) e la scheda indica da quale quota conviene. Nessuna selezione viene aggiunta solo per riempire la lista.</p>
+    <p class="small muted">Massimo 10 segnali per partita, in ordine di classifica. La classe nasce dai dati e dal metodo (es. falli: media ≥ 1,2, avversario diretto che subisce ≥ 1,5, fallo in 2 precedenti su 3); la quota Bet365, se la inserisci, la conferma o la ridimensiona.</p>
     ${top.length ? `<div class="grid">${top.map((x, i) => selCard(x, i)).join('')}</div>` : '<div class="warn">' + icon('info') + '<span>Nessuna selezione solida con i filtri attuali.</span></div>'}`);
   const cardsTop = (res.cards || []).filter(c => c.relLabel !== 'bassa' && !c.cons.some(x => x.sev === 'major') && c.p >= 0.25).slice(0, 3);
   if (cardsTop.length) out.push(`<h3 class="section-title">${icon('ycard')}Ammonito</h3><p class="small muted">Valutato a parte, senza classe: probabilità, duello, arbitro e precedenti.</p>
@@ -560,7 +563,7 @@ function goalsTab(res) {
     ${g.pros.length ? `<div class="small"><b class="okc">Motivazioni:</b> ${g.pros.map(esc).join(' · ')}</div>` : ''}
     ${g.cons.length ? `<div class="small"><b class="badc">Elementi contrari:</b> ${g.cons.map(c => esc(c.text)).join(' · ')}</div>` : ''}
   </div>
-  ${section('Mercati gol', g.sels, '', '<p class="small muted">Modello di Poisson con correzione Dixon-Coles sui punteggi bassi. Diventano Fortissimo solo con vantaggio sulla quota di mercato.</p>', 12)}`;
+  ${section('Mercati gol', g.sels, '', '<p class="small muted">Modello di Poisson con correzione Dixon-Coles sui punteggi bassi. Diventano Top solo con vantaggio sulla quota di mercato.</p>', 12)}`;
 }
 
 function cardsTab(res) {
@@ -601,7 +604,7 @@ function streakSquare(e, fx, tag = '') {
     </div>
     <div class="sq-tags"><span class="an">${esc(e.anomaly)}</span><span class="small">campione ${esc(e.rel)} (${e.n})</span>${e.changed ? '<span class="small badc">frequenza calata di recente</span>' : ''}<span class="small ${e.context === 'conferma' ? 'okc' : e.context === 'contrario' ? 'badc' : 'muted'}">contesto ${esc(e.context)}</span></div>
     <div class="small muted">${esc(e.pNextSrc)}</div>
-    ${s ? `<div class="sq-foot">${pill(s.level, s.pending, s.stat)} <span class="small">giusta ${f2(s.fair)}</span>${addBtn(key)}</div>` : ''}
+    ${s ? `<div class="sq-foot">${pill(s.level, s.pending)} <span class="small">giusta ${f2(s.fair)}</span>${addBtn(key)}</div>` : ''}
   </div>`;
 }
 
@@ -673,7 +676,7 @@ function bindCards(root, rerender) {
     const s = SIG_MAP.get(el.dataset.detail);
     if (!s || !s.games) return;
     openModal(`<div class="sig-head"><img class="ph" src="${safeUrl(s.player.photo)}" alt=""><div class="who"><b>${esc(s.player.name)}</b>
-      <span class="muted small">${esc(s.team)} · ${esc(roleName(s.player.pos))} · media ${s.avgMin}'</span></div>${pill(s.level, s.pending, s.stat)}</div>
+      <span class="muted small">${esc(s.team)} · ${esc(roleName(s.player.pos))} · media ${s.avgMin}'</span></div>${pill(s.level, s.pending)}</div>
       <h3 class="section-title">Ultime ${s.games.length} da titolare</h3>${gamesTable(s.games, DETAIL_COLS, s.mkey, s.k)}`);
   }));
   root.querySelectorAll('[data-okey]').forEach(inp => inp.addEventListener('change', () => {
@@ -704,7 +707,7 @@ function openScanner() {
     <button class="ghost" id="back2">${icon('back')}Partite</button>
     <div class="card scan-hero">
       <h1>Scanner giornata</h1>
-      <p class="muted">Studia tutte le partite di un campionato del ${esc(rome($('#date').value + 'T12:00:00', { day: 'numeric', month: 'long' }))}: classifica unica delle selezioni (nessun numero fisso: solo quelle che superano i filtri), GOAL/NO GOAL, ammonito e ritardi.</p>
+      <p class="muted">Studia tutte le partite di un campionato del ${esc(rome($('#date').value + 'T12:00:00', { day: 'numeric', month: 'long' }))}: classifica dei segnali (massimo 10 per partita), GOAL/NO GOAL, ammonito e ritardi.</p>
       <div class="row"><select id="scan-league">${favCount ? `<option value="favs">★ Tutti i campionati preferiti (${favCount} partite)</option>` : ''}${groups.map(g => `<option value="${g.league.id}">${g.fav ? '★ ' : ''}${esc(g.league.country)} · ${esc(g.league.name)} (${g.list.length})</option>`).join('')}</select>
       <button id="scan-go">${icon('radar')}Avvia la scansione</button></div>
       <p class="small muted">Ogni partita usa circa 6-10 richieste API-Football la prima volta e circa 0,05 $ di credito Apify per le quote Bet365 (gratis se già studiata negli ultimi 20 minuti). Massimo 15 partite per un campionato, 30 per "Tutti i preferiti".</p>
@@ -748,22 +751,17 @@ function renderScan(recalc = false) {
     }
     const res = it.res;
     const tag = `${it.fx.teams.home.name} – ${it.fx.teams.away.name} · ${rome(it.fx.fixture.date, { hour: '2-digit', minute: '2-digit' })}`;
-    // tutte le selezioni visibili della partita (nessun numero fisso): i filtri decidono cosa resta
-    const seen = new Set();
-    for (const s of [...res.visible, ...res.value, ...(res.goals?.sels || []).slice(0, 2)]) {
-      if (!s || seen.has(s.key) || s.level === 'Da evitare' || s.longshot || s.fair < minFair - 0.005) continue;
-      seen.add(s.key); all.push({ s, fx: it.fx, tag });
-    }
+    // le prime 4 della classifica di quella partita, esattamente come nello studio singolo
+    for (const s of res.top10.slice(0, 4)) all.push({ s, fx: it.fx, tag });
     goalsRows.push({ fx: it.fx, tag, res });
     for (const c of res.cards.slice(0, 3)) cardRows.push({ s: c, fx: it.fx, tag });
     for (const e of res.streaks.top.slice(0, 4)) streakRows.push({ e, fx: it.fx, tag });
   }
   const s = getSettings();
   const byMatch = l => (scanMatch === 'all' ? l : l.filter(x => String(x.fx.fixture.id) === scanMatch));
-  let rank = byMatch(all).filter(x => applyLevel(x.s.level, s.level) && scanPass(x.s, s.scan));
+  let rank = byMatch(all).filter(x => applyLevel(x.s.level, s.level));
   if (FB_MKTS.includes(s.fbMarket)) rank = rank.filter(x => mktOf(x.s) === s.fbMarket);
-  rank.sort(s.sort === 'p' ? (a, b) => b.s.p - a.s.p : (a, b) => (rankW(b.s) - rankW(a.s)) || ((b.s.ev ?? -9) - (a.s.ev ?? -9)) || (Math.round(b.s.p * 100) - Math.round(a.s.p * 100)) || (b.s.rel - a.s.rel));
-  const totalAll = byMatch(all).length;
+  rank.sort(s.sort === 'p' ? (a, b) => b.s.p - a.s.p : (a, b) => (levelW(b.s.level) - levelW(a.s.level)) || (Math.round(b.s.p * 100) - Math.round(a.s.p * 100)) || ((b.s.ev ?? -9) - (a.s.ev ?? -9)));
   const { shown, more } = limit('scan', rank, 60);
   const out = $('#scan-out');
   const applied = scan.items.filter(it => LINEUPS.has(it.fx.fixture.id)).length;
@@ -772,7 +770,7 @@ function renderScan(recalc = false) {
   if (scanTab === 'goals') {
     const rows = byMatch(goalsRows).map(r => ({ ...r, g: r.res.goals })).sort((a, b) => s.sort === 'p' ? Math.max(b.g.g.btts, b.g.g.noBtts) - Math.max(a.g.g.btts, a.g.g.noBtts) : (Math.max(...b.g.sels.slice(0, 2).map(x => x.ev ?? -9)) - Math.max(...a.g.sels.slice(0, 2).map(x => x.ev ?? -9))));
     body = `<div class="card table-wrap"><table><tr><th>Partita</th><th>GOAL</th><th>NO GOAL</th><th>Casa segna</th><th>Ospite segna</th><th>Gol attesi</th><th>Classe GOAL / NO GOAL</th></tr>
-      ${rows.map(r => `<tr><td style="text-align:left">${esc(r.tag)}</td><td><b>${pct(r.g.g.btts)}</b><div class="small muted">${f2(1 / r.g.g.btts)}</div></td><td><b>${pct(r.g.g.noBtts)}</b><div class="small muted">${f2(1 / r.g.g.noBtts)}</div></td><td>${pct(r.g.g.homeScores)}</td><td>${pct(r.g.g.awayScores)}</td><td>${fmt(r.g.lA)} – ${fmt(r.g.lB)}</td><td>${pill(r.g.sels[0].level, r.g.sels[0].pending, r.g.sels[0].stat)} ${pill(r.g.sels[1].level, r.g.sels[1].pending, r.g.sels[1].stat)}</td></tr>`).join('')}</table></div>
+      ${rows.map(r => `<tr><td style="text-align:left">${esc(r.tag)}</td><td><b>${pct(r.g.g.btts)}</b><div class="small muted">${f2(1 / r.g.g.btts)}</div></td><td><b>${pct(r.g.g.noBtts)}</b><div class="small muted">${f2(1 / r.g.g.noBtts)}</div></td><td>${pct(r.g.g.homeScores)}</td><td>${pct(r.g.g.awayScores)}</td><td>${fmt(r.g.lA)} – ${fmt(r.g.lB)}</td><td>${pill(r.g.sels[0].level, r.g.sels[0].pending)} ${pill(r.g.sels[1].level, r.g.sels[1].pending)}</td></tr>`).join('')}</table></div>
       <div class="grid">${byMatch(goalsRows).flatMap(r => r.res.goals.sels.slice(0, 2).filter(x => applyLevel(x.level, s.level)).map(x => ({ x, r }))).sort((a, b) => (b.x.ev ?? -9) - (a.x.ev ?? -9) || b.x.p - a.x.p).slice(0, 12).map(({ x, r }, i) => selCard(x, i, r.fx, r.tag)).join('')}</div>`;
   } else if (scanTab === 'cards') {
     const l = byMatch(cardRows).filter(x => x.s.relLabel !== 'bassa' && !x.s.cons.some(c => c.sev === 'major')).sort((a, b) => b.s.p - a.s.p);
@@ -781,50 +779,21 @@ function renderScan(recalc = false) {
     const l = byMatch(streakRows).sort((a, b) => a.e.pDrought - b.e.pDrought);
     body = l.length ? `<p class="small muted">Un evento non diventa più probabile perché manca da tanto: la probabilità per la prossima partita viene dal modello.</p><div class="sq-grid">${l.slice(0, 24).map(x => streakSquare(x.e, x.fx, x.tag)).join('')}</div>` : '<p class="muted">Nessun ritardo insolito.</p>';
   } else {
-    body = `<p class="small muted">${rank.length} selezioni su ${totalAll} studiate superano i filtri.${s.scan.view === 'sel' ? ' Vista selettiva: solo classi di valore con quota reale (Forte e sopra) e candidati statistici di grado A.' : ''}</p>` +
-      (shown.length ? `<div class="grid">${shown.map((x, i) => selCard(x.s, i, x.fx, x.tag)).join('')}</div>${more}` : `<div class="empty">${icon('info')}<div><b>Nessuna selezione supera i filtri.</b><span class="muted small">È un risultato valido: meglio nessuna giocata che una giocata debole. Allenta i filtri o passa alla vista "Tutte".</span></div></div>`);
+    body = shown.length ? `<div class="grid">${shown.map((x, i) => selCard(x.s, i, x.fx, x.tag)).join('')}</div>${more}` : '<p class="muted">Nessun segnale con i filtri attuali.</p>';
   }
   out.innerHTML = `
     <div class="topactions" style="margin-top:14px"><span class="muted small">${applied ? `Formazioni ufficiali applicate: ${applied}/${scan.items.length} partite` : 'Titolarità stimata: circa 1 ora prima delle partite aggiorna con le ufficiali.'}</span>
       <button id="scan-lineups" class="${applied === scan.items.length ? 'ghost' : ''}">${icon('clip')}Aggiorna con le ufficiali${applied ? ` (${applied}/${scan.items.length})` : ''}</button></div>
     ${scan.lineupMsg ? `<div class="warn">${icon('alert')}<span>${esc(scan.lineupMsg)}</span></div>` : ''}
     ${controls()}
-    ${scanFilters(s.scan)}
     <div class="ctl" style="margin:6px 0"><span>Partita</span><select id="scan-match"><option value="all">Tutte (${scan.items.length})</option>${scan.items.map(it => `<option value="${it.fx.fixture.id}" ${scanMatch === String(it.fx.fixture.id) ? 'selected' : ''}>${esc(it.fx.teams.home.name)} – ${esc(it.fx.teams.away.name)}</option>`).join('')}</select></div>
     <div class="tabsbar">${tabs.map(([k, l]) => `<button data-stab="${k}" class="${scanTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${body}
-    <p class="small muted">Ogni partita è studiata esattamente come aprendola (stessi dati: quote, arbitro, infortuni, precedenti, allenatori).</p>`;
-  bindScanFilters(out);
+    <p class="small muted">Ogni partita è studiata esattamente come aprendola (stessi dati: quote, arbitro, infortuni, precedenti, allenatori). Qui vedi le prime 4 di ogni partita.</p>`;
   $('#scan-lineups').onclick = scanLineups;
   $('#scan-match').onchange = e => { scanMatch = e.target.value; resetExpanded(); renderScan(); };
   out.querySelectorAll('[data-stab]').forEach(b => b.addEventListener('click', () => { scanTab = b.dataset.stab; resetExpanded(); renderScan(); }));
   bindCards(out, r => renderScan(r));
-}
-// ---------- Filtri dello scanner ----------
-// view 'sel' = selettiva · 'all' = tutte. minEv / minEdge escludono le selezioni senza quota reale.
-function scanPass(x, f) {
-  if (f.view === 'sel' && !(levelW(x.level) >= 4 || (x.level === 'Candidato' && x.stat === 'A'))) return false;
-  if (f.minEv > 0 && !(x.ev != null && x.ev >= f.minEv)) return false;
-  if (f.minEdge > 0 && !(x.edge != null && x.edge >= f.minEdge)) return false;
-  if (f.minRel > 0 && !(x.rel >= f.minRel)) return false;
-  if (f.onlyLineup && x.type === 'player' && !x.tit?.official) return false;
-  return true;
-}
-function scanFilters(f) {
-  const opt = (v, cur, l) => `<option value="${v}" ${Number(cur) === v ? 'selected' : ''}>${l}</option>`;
-  return `<div class="controls scanf">
-    <div class="ctl"><span>Vista</span><div class="seg"><button data-sview="sel" class="${f.view === 'sel' ? 'on' : ''}">Selettiva</button><button data-sview="all" class="${f.view !== 'sel' ? 'on' : ''}">Tutte</button></div></div>
-    <label class="ctl"><span>Valore atteso min.</span><select data-sf="minEv">${opt(0, f.minEv, 'Qualsiasi')}${opt(0.02, f.minEv, '+2%')}${opt(0.04, f.minEv, '+4%')}${opt(0.06, f.minEv, '+6%')}${opt(0.1, f.minEv, '+10%')}</select></label>
-    <label class="ctl"><span>Vantaggio min.</span><select data-sf="minEdge">${opt(0, f.minEdge, 'Qualsiasi')}${opt(0.02, f.minEdge, '+2 punti')}${opt(0.04, f.minEdge, '+4 punti')}${opt(0.06, f.minEdge, '+6 punti')}</select></label>
-    <label class="ctl"><span>Affidabilità min.</span><select data-sf="minRel">${opt(0, f.minRel, 'Qualsiasi')}${opt(0.45, f.minRel, 'media bassa')}${opt(0.55, f.minRel, 'media')}${opt(0.65, f.minRel, 'medio-alta')}${opt(0.75, f.minRel, 'alta')}</select></label>
-    <label class="toggle"><input type="checkbox" data-sf="onlyLineup" ${f.onlyLineup ? 'checked' : ''}><i></i><span>Solo giocatori con formazione ufficiale</span></label>
-  </div>`;
-}
-function bindScanFilters(root) {
-  const save = patch => { saveSettings({ scan: { ...getSettings().scan, ...patch } }); resetExpanded(); renderScan(); };
-  root.querySelectorAll('[data-sview]').forEach(b => b.addEventListener('click', () => save({ view: b.dataset.sview })));
-  root.querySelectorAll('select[data-sf]').forEach(el => el.addEventListener('change', () => save({ [el.dataset.sf]: Number(el.value) })));
-  root.querySelectorAll('input[data-sf]').forEach(el => el.addEventListener('change', () => save({ [el.dataset.sf]: el.checked })));
 }
 async function scanLineups() {
   const btn = $('#scan-lineups');

@@ -1,11 +1,10 @@
-import { checkPass, fetchT } from './_lib.js';
 // Funzione server (Vercel): injury report NBA da ESPN (pubblico, gratuito, non ufficiale NBA).
 // La risposta originale pesa più di 1 MB: qui viene ridotta ai soli campi utili (pochi KB).
 export default async function handler(req, res) {
   const pass = process.env.APP_PASSWORD;
-  if (!checkPass(req, res)) return;
+  if (pass && req.headers['x-app-pass'] !== pass) return res.status(401).json({ error: 'Password errata o mancante.' });
   try {
-    const r = await fetchT('https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries', {}, 12000);
+    const r = await fetch('https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries');
     if (!r.ok) return res.status(502).json({ error: `ESPN non raggiungibile (${r.status})` });
     const j = await r.json();
     const out = [];

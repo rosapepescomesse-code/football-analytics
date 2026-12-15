@@ -5,7 +5,7 @@
 // Metriche: Brier, log loss, curva di calibrazione, percentuale di successo, ROI/yield/drawdown con quote reali,
 // CLV quando c'è la quota di chiusura, risultati per classe, mercato e fascia di quota.
 import { allPreds, updatePreds, clearPreds } from './predlog.js';
-import { scoreSet, calibrationBins, groupBy, bucketOf, ODDS_BUCKETS, fitPlatt, levelW, wilson, roiCI, MIN_N } from './value.js';
+import { scoreSet, calibrationBins, groupBy, bucketOf, ODDS_BUCKETS, fitPlatt, levelW } from './value.js';
 import { resolveFootball, resolveNba } from './resolve.js';
 import { store, callApi } from './slip.js';
 import { compactFixture, slimFixture, FINISHED } from './fb-data.js';
@@ -86,14 +86,9 @@ function report(rows, title) {
   const all = scoreSet(rows), sh = scoreSet(shown);
   const base = scoreSet(rows.map(r => ({ ...r, p: all.hit }))); // riferimento: stessa probabilità per tutti
   const tbl = (head, list) => `<div class="table-wrap"><table><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${list.join('')}</table></div>`;
-  // IC 95% (Wilson) sull'esito reale; righe con meno di MIN_N esiti in grigio: non dicono ancora nulla
-  const line = (k, l) => { const s = scoreSet(l); if (!s.n) return ''; const ci = wilson(Math.round(s.hit * s.n), s.n), rc = roiCI(l), small = s.n < MIN_N;
-    const off = ci && (s.meanP < ci.lo || s.meanP > ci.hi); // stima fuori dall'intervallo dell'esito reale: scarto significativo
-    return `<tr class="${small ? 'small-n' : ''}"><td>${esc(k)}${small ? ' <span class="faint small">· campione piccolo</span>' : ''}</td><td>${s.n}</td><td>${pct(s.meanP)}</td><td><b>${pct(s.hit)}</b> <span class="faint small">${ci ? `${pct(ci.lo)}–${pct(ci.hi)}` : ''}</span></td><td class="${off ? (s.hit < s.meanP ? 'badc' : 'okc') : ''}">${sgn(s.hit - s.meanP)}${off ? ' *' : ''}</td><td>${f3(s.brier)}</td><td>${s.withOdds ? `${sgn(s.roi)} (${s.withOdds})${rc && rc.n >= 30 ? ` <span class="faint small">${sgn(rc.lo)} / ${sgn(rc.hi)}</span>` : ''}` : '–'}</td></tr>`; };
-  const head = ['', 'N', 'Stima media', 'Esito reale · IC 95%', 'Scarto', 'Brier', 'ROI · IC 95% (quote reali)'];
-  const byLeague = [...groupBy(rows, r => r.league)].sort((a, b) => b[1].length - a[1].length).slice(0, 12).map(([k, l]) => line(k, l));
-  const lvKey = r => (r.level === 'Candidato' && r.stat ? `Candidato ${r.stat}` : r.level);
-  const byLevel = [...groupBy(shown, lvKey)].sort((a, b) => levelW(b[0].split(' ')[0]) - levelW(a[0].split(' ')[0]) || a[0].localeCompare(b[0])).map(([k, l]) => line(k, l));
+  const line = (k, l) => { const s = scoreSet(l); return `<tr><td>${esc(k)}</td><td>${s.n}</td><td>${pct(s.meanP)}</td><td><b>${pct(s.hit)}</b></td><td class="${s.hit - s.meanP < -0.04 ? 'badc' : s.hit - s.meanP > 0.04 ? 'okc' : ''}">${sgn(s.hit - s.meanP)}</td><td>${f3(s.brier)}</td><td>${s.withOdds ? `${sgn(s.roi)} (${s.withOdds})` : '–'}</td></tr>`; };
+  const head = ['', 'N', 'Stima media', 'Esito reale', 'Scarto', 'Brier', 'ROI (quote reali)'];
+  const byLevel = [...groupBy(shown, r => r.level)].sort((a, b) => levelW(b[0]) - levelW(a[0])).map(([k, l]) => line(k, l));
   const byFam = [...groupBy(rows, r => r.family)].sort((a, b) => b[1].length - a[1].length).slice(0, 16).map(([k, l]) => line(k, l));
   const byFair = ODDS_BUCKETS.map(([, , lb]) => [lb, rows.filter(r => r.p > 0 && bucketOf(1 / r.p) === lb)]).filter(([, l]) => l.length).map(([k, l]) => line(k, l));
   const byReal = ODDS_BUCKETS.map(([, , lb]) => [lb, rows.filter(r => r.odds && bucketOf(r.odds) === lb)]).filter(([, l]) => l.length).map(([k, l]) => line(k, l));
@@ -126,9 +121,7 @@ function report(rows, title) {
   <h3 class="section-title">Per classe</h3>${tbl(head, byLevel)}
   <h3 class="section-title">Per fascia di quota giusta (1 / probabilità)</h3>${tbl(head, byFair)}
   ${byReal.length ? `<h3 class="section-title">Per fascia di quota Bet365 reale</h3>${tbl(head, byReal)}` : ''}
-  <h3 class="section-title">Per mercato</h3>${tbl(head, byFam)}
-  ${byLeague.length ? `<h3 class="section-title">Per competizione</h3>${tbl(head, byLeague)}` : ''}
-  <p class="small muted">* = la stima media cade fuori dall'intervallo al 95% dell'esito reale: lo scarto non è spiegabile con il caso. Righe con meno di ${MIN_N} esiti: indicative.</p>`;
+  <h3 class="section-title">Per mercato</h3>${tbl(head, byFam)}`;
 }
 
 function fitCalib(liveRows) {
@@ -252,7 +245,7 @@ async function runFbReplay() {
       for (const s of sels) {
         const o = resolveFootball(s.spec, c, fx.teams.home.id, fx.teams.away.id);
         if (o.status !== 'vinta' && o.status !== 'persa') continue;
-        rows.push({ p: s.p, pModel: s.pModel ?? s.p, y: o.status === 'vinta' ? 1 : 0, family: s.family, level: s.level, stat: s.stat || null, league: fx.league?.name || null, fair: s.fair, shown: !s.hidden && s.level !== 'Da evitare', ts: t });
+        rows.push({ p: s.p, pModel: s.pModel ?? s.p, y: o.status === 'vinta' ? 1 : 0, family: s.family, level: s.level, fair: s.fair, shown: !s.hidden && s.level !== 'Da evitare', ts: t });
       }
       tuneData.push({ input, c, home: fx.teams.home.id, away: fx.teams.away.id });
     }
@@ -357,7 +350,7 @@ async function runNbaReplay() {
       for (const s of [...res.visible, ...res.avoid, ...res.teamVis.slice(0, 4)]) {
         const o = resolveNba(s.spec, g, gRows);
         if (o.status !== 'vinta' && o.status !== 'persa') continue;
-        rows.push({ p: s.p, pModel: s.pModel ?? s.p, y: o.status === 'vinta' ? 1 : 0, family: s.family, level: s.level, stat: s.stat || null, fair: s.fair, shown: !s.hidden && s.level !== 'Da evitare', ts: t });
+        rows.push({ p: s.p, pModel: s.pModel ?? s.p, y: o.status === 'vinta' ? 1 : 0, family: s.family, level: s.level, fair: s.fair, shown: !s.hidden && s.level !== 'Da evitare', ts: t });
       }
     }
     S.replay = { rows, label: `NBA, ultimi ${days} giorni (${test.length} partite)` };

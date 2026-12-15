@@ -13,7 +13,7 @@ const fmt2 = v => Number(v).toFixed(2).replace('.', ',');
 
 // Memoria del telefono: selezioni, storico, impostazioni, quote inserite e calibrazione non vengono mai cancellate;
 // i dati di cache (statistiche già scaricate) sì, partendo dai più vecchi, quando lo spazio finisce.
-export const KEEP = new Set(['fa-sync', 'fa-basket', 'fa-history', 'fa-settings', 'fa-favs', 'fa-pass', 'fa-uodds', 'fa-calib', 'fa-params', 'fa-lab', 'nba-calib', 'nba-lab']);
+const KEEP = new Set(['fa-sync', 'fa-basket', 'fa-history', 'fa-settings', 'fa-favs', 'fa-pass', 'fa-uodds', 'fa-calib', 'fa-params', 'fa-lab', 'nba-calib', 'nba-lab']);
 const isCache = k => !KEEP.has(k) && /^(fa-|nba-)/.test(k);
 
 function evict(fraction = 0.3) {
@@ -173,64 +173,30 @@ export function setUserOdds(key, odds) {
 // Stato reale della rete per gli indicatori dell'interfaccia: richieste in corso, totali, errori, quota rimasta.
 export const net = { inflight: 0, total: 0, errors: 0, quota: {}, lastOk: null, lastErr: null };
 const emitNet = () => { try { dispatchEvent(new CustomEvent('betlab:net', { detail: net })); } catch { /* fuori dal browser */ } };
-// v13.2: richieste uguali già in corso condivise (niente doppio consumo di quota), tempo massimo di attesa,
-// un solo nuovo tentativo per errori temporanei (rete, 429, 5xx). Gli errori "veri" (401, 4xx) non si ripetono.
-const INFLIGHT = new Map();
-export const NET_CFG = { timeoutMs: 25000, retryDelayMs: 1200 };
-class ApiError extends Error { constructor(msg, retry) { super(msg); this.retry = retry; } }
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-export function callApi(endpoint, path, params = {}) {
-  const id = endpoint + '?' + new URLSearchParams({ path, ...params });
-  // ogni chiamante riceve la sua lista (chi la riordina non cambia quella degli altri)
-  const own = pr => pr.then(a => (Array.isArray(a) ? a.slice() : a));
-  if (INFLIGHT.has(id)) return own(INFLIGHT.get(id));
-  const run = (async () => {
-    net.inflight++; net.total++; emitNet();
-    try {
-      let out;
-      try { out = await rawCall(endpoint, path, params); }
-      catch (e) {
-        if (!e.retry) throw e;
-        await sleep(e.wait || NET_CFG.retryDelayMs);
-        out = await rawCall(endpoint, path, params);
-      }
-      net.lastOk = { at: Date.now(), endpoint };
-      return out;
-    } catch (e) {
-      net.errors++; net.lastErr = { at: Date.now(), endpoint, msg: e.message };
-      throw e;
-    } finally { net.inflight--; INFLIGHT.delete(id); emitNet(); }
-  })();
-  INFLIGHT.set(id, run);
-  return own(run);
+export async function callApi(endpoint, path, params = {}) {
+  net.inflight++; net.total++; emitNet();
+  try {
+    const out = await rawCall(endpoint, path, params);
+    net.lastOk = { at: Date.now(), endpoint };
+    return out;
+  } catch (e) {
+    net.errors++; net.lastErr = { at: Date.now(), endpoint, msg: e.message };
+    throw e;
+  } finally { net.inflight--; emitNet(); }
 }
 async function rawCall(endpoint, path, params) {
   const qs = new URLSearchParams({ path, ...params });
   const pass = store.get('fa-pass');
   const fresh = path === 'fixtures/lineups' || path === 'injuries' || endpoint === 'nbainjuries';
-  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = ctl && setTimeout(() => ctl.abort(), NET_CFG.timeoutMs);
-  let r;
-  try { r = await fetch(`/api/${endpoint}?` + qs, { headers: pass ? { 'x-app-pass': pass } : {}, cache: fresh ? 'no-store' : 'default', signal: ctl?.signal }); }
-  catch (e) {
-    throw new ApiError(e?.name === 'AbortError' ? 'Il server non ha risposto in tempo. Riprova.' : 'Connessione assente o instabile. Riprova.', true);
-  } finally { if (timer) clearTimeout(timer); }
+  const r = await fetch(`/api/${endpoint}?` + qs, { headers: pass ? { 'x-app-pass': pass } : {}, cache: fresh ? 'no-store' : 'default' });
   const q = r.headers.get('x-quota-remaining');
   if (q) net.quota[endpoint] = q;
   let body;
-  try { body = await r.json(); } catch { throw new ApiError('Risposta non valida dal server.', r.status >= 500); }
+  try { body = await r.json(); } catch { throw new Error('Risposta non valida dal server.'); }
   if (r.status === 401) { $('#pass-box')?.classList.remove('hidden'); throw new Error('Inserisci la password del sito.'); }
-  if (!r.ok) {
-    const err = new ApiError(body.error || body.message || `Errore ${r.status}`, r.status === 429 || r.status >= 502);
-    const ra = Number(r.headers.get('retry-after'));
-    if (r.status === 429 && ra > 0) err.wait = Math.min(ra, 5) * 1000;
-    throw err;
-  }
+  if (!r.ok) throw new Error(body.error || body.message || `Errore ${r.status}`);
   const e = body.errors;
-  if (e && (Array.isArray(e) ? e.length : Object.keys(e).length)) {
-    const msg = Object.values(e).join(' ');
-    throw new ApiError(msg, /rate ?limit|too many/i.test(msg));
-  }
+  if (e && (Array.isArray(e) ? e.length : Object.keys(e).length)) throw new Error(Object.values(e).join(' '));
   return body.response || [];
 }
 

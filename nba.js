@@ -1,9 +1,9 @@
 import { analyzeNba, compactStats, isFinished, sigKey, NBA_MARKETS, MODEL_VERSION, rhoNba } from './nba-analysis.js';
-import { limit, resetExpanded, getSettings, saveSettings, terminal, countUp, bars, openModal, gamesTable, fxLayer, motion, applyLevel, pill, pillClass, factorList, oddsBox, levelSeg, bindMore, icon, probGauge, longPill, meters } from './ui.js';
+import { limit, resetExpanded, getSettings, saveSettings, terminal, countUp, bars, openModal, gamesTable, fxLayer, motion, applyLevel, pill, pillClass, factorList, oddsBox, levelSeg, bindMore, icon, probGauge, longPill } from './ui.js';
 import { initShell, readyEvent } from './shell.js';
 import { bet365Nba } from './book365.js';
 import { store, callApi, register, inSlip, toggle, initSlip, labelOf, userOdds, setUserOdds } from './slip.js';
-import { bestDouble, levelW, rankW } from './value.js';
+import { bestDouble, levelW } from './value.js';
 import { logPreds } from './predlog.js';
 import { openLab } from './lab.js';
 
@@ -169,22 +169,21 @@ function card(s0, i = 0, g = current.g, tag = '', res = current.res) {
   const kindTag = s0.kind === 'valore' ? `<div class="kind-tag">${icon('trend')}Linea a quota più alta</div>` : '';
   if (s.type === 'nbateam') return `
     <div class="sig lvl-${pillClass(s.level)}" style="--i:${i}">${fxLayer(null, s.level)}${head}
-      <div class="sig-head"><div class="who"><b>${esc(s.label)}</b><span class="muted small">Mercato di squadra</span></div>${s.longshot ? longPill() : pill(s.level, s.pending, s.stat)}</div>
-      <div class="line"><span>${esc(s.line)}</span><span class="px"><span class="fair">${f2(s.fair)}</span>${s.odds ? `<span class="odds">${f2(s.odds)}</span>` : ''}</span></div>
-      ${meters(s)}${factorList(s, 2)}${oddsBox(s, key)}
-      <details class="calc"><summary>Dettagli del calcolo</summary>${probGauge(s)}</details>
+      <div class="sig-head"><div class="who"><b>${esc(s.label)}</b><span class="muted small">Mercato di squadra</span></div>${s.longshot ? longPill() : pill(s.level, s.pending)}</div>
+      <div class="line">${esc(s.line)} <span class="fair">${f2(s.fair)}</span></div>
+      <div class="probrow"><span><b>${pct(s.p)}</b> probabilità</span><span class="muted">intervallo ${pct(s.pLow)}–${pct(s.pHigh)}</span><span class="rel rel-${s.relLabel}">affidabilità ${s.relLabel}</span></div>
+      ${probGauge(s)}${oddsBox(s, key)}${factorList(s)}
       <div class="sig-foot"><span class="small muted">${esc(s.text)}</span>${addBtn(key)}</div></div>`;
   const ladder = (s.ladder || []).length > 1 ? `<div class="ladder">${s.ladder.map(l => `<button class="rung lv-${pillClass(l.level)} ${l.k === s.k ? 'on' : ''}" data-line="${s.player.id}|${s.mkey}|${l.k}"><b>${l.k}+</b> ${pct(l.p)} · ${f2(l.fair)}</button>`).join('')}</div>` : '';
   return `
     <div class="sig lvl-${pillClass(s.level)}" style="--i:${i}">${fxLayer(null, s.level)}${head}${kindTag}
-      <div class="sig-head clickable" data-detail="${esc(key)}"><div class="who"><b>${esc(s.player.name)} <span class="info" title="Tocca per le ultime partite">${icon('info')}</span></b><span class="muted small">${esc(s.team)} · ${ROLE[s.role] || 'ruolo n.d.'}${s.status ? ` · ${icon('alert', 'sm')} ${esc(s.status.status)}` : ''}</span></div>${s.longshot ? longPill() : pill(s.level, s.pending, s.stat)}</div>
-      <div class="line"><span>${esc(s.market)} ${esc(s.line)}</span><span class="px"><span class="fair">${f2(s.fair)}</span>${s.odds ? `<span class="odds">${f2(s.odds)}</span>` : ''}</span></div>
-      ${meters(s)}
-      ${factorList(s, 2)}
-      ${oddsBox(s, key)}
-      ${ladder}
-      <details class="calc"><summary>Dettagli del calcolo</summary>
+      <div class="sig-head clickable" data-detail="${esc(key)}"><div class="who"><b>${esc(s.player.name)} <span class="info" title="Tocca per le ultime partite">${icon('info')}</span></b><span class="muted small">${esc(s.team)} · ${ROLE[s.role] || 'ruolo n.d.'}${s.status ? ` · ${icon('alert', 'sm')} ${esc(s.status.status)}` : ''}</span></div>${s.longshot ? longPill() : pill(s.level, s.pending)}</div>
+      <div class="line">${esc(s.market)} ${esc(s.line)} <span class="fair">${f2(s.fair)}</span></div>
+      <div class="probrow"><span><b>${pct(s.p)}</b> probabilità</span><span class="muted">intervallo ${pct(s.pLow)}–${pct(s.pHigh)}</span><span class="rel rel-${s.relLabel}">affidabilità ${s.relLabel}</span></div>
       ${probGauge(s)}
+      ${ladder}
+      ${oddsBox(s, key)}
+      ${factorList(s)}
       ${bars(s.series, s.k)}
       <div class="boxes">
         <div class="box"><div class="v">${fmt(s.proj)}</div><div class="l">Proiezione</div></div>
@@ -192,7 +191,7 @@ function card(s0, i = 0, g = current.g, tag = '', res = current.res) {
         <div class="box"><div class="v">${Math.round(s.mins.mean)}'</div><div class="l">Minuti attesi</div></div>
         <div class="box"><div class="v">${s.win.h10}/${s.win.n10}</div><div class="l">Ultime 10</div></div>
       </div>
-      <div class="small">${esc(s.text)}</div>
+      <details class="calc"><summary>Dettagli del calcolo</summary><div class="small">${esc(s.text)}</div>
         <div class="small muted">Opportunità: ${fmt(s.opp.fga36)} tiri/36 (${fmt(s.opp.tpa36)} da 3), ${fmt(s.opp.fta36)} liberi/36, TS stimato ${pct(s.opp.ts)} · palloni da rimbalzo in campo ≈${fmt(s.opp.rebCh)} · canestri dei compagni in campo ≈${fmt(s.opp.astCh)}.</div>
         ${s.why ? `<div class="small muted">Classe: ${esc(s.why)}</div>` : ''}</details>
       <div class="sig-foot"><span class="small muted">Mediana ${fmt(s.median)} · 80% tra ${fmt(s.p10)} e ${fmt(s.p90)}</span>${addBtn(key)}</div>
@@ -217,7 +216,7 @@ function filtered(items, res) {
   const s = getSettings();
   let l = items.filter(x => applyLevel(chosen(x, res).level, s.nbaLevel));
   if (NBA_MARKETS[s.nbaMarket]) l = l.filter(x => x.mkey === s.nbaMarket);
-  const ss = s.sort === 'p' ? (a, b) => chosen(b, res).p - chosen(a, res).p : (a, b) => (rankW(chosen(b, res)) - rankW(chosen(a, res))) || (Math.round(chosen(b, res).p * 100) - Math.round(chosen(a, res).p * 100)) || ((chosen(b, res).ev ?? -9) - (chosen(a, res).ev ?? -9));
+  const ss = s.sort === 'p' ? (a, b) => chosen(b, res).p - chosen(a, res).p : (a, b) => (levelW(chosen(b, res).level) - levelW(chosen(a, res).level)) || (Math.round(chosen(b, res).p * 100) - Math.round(chosen(a, res).p * 100)) || ((chosen(b, res).ev ?? -9) - (chosen(a, res).ev ?? -9));
   return [...l].sort(ss);
 }
 const section = (title, items, empty, note = '', max = 6, res = current.res) => {
@@ -302,7 +301,7 @@ function bindCards(root, rerender) {
   root.querySelectorAll('[data-detail]').forEach(el => el.addEventListener('click', () => {
     const s = SIG_MAP.get(el.dataset.detail);
     if (!s || !s.games) return;
-    openModal(`<div class="sig-head"><div class="who"><b>${esc(s.player.name)}</b><span class="muted small">${esc(s.team)} · minuti attesi ${Math.round(s.mins.mean)}'</span></div>${pill(s.level, s.pending, s.stat)}</div>
+    openModal(`<div class="sig-head"><div class="who"><b>${esc(s.player.name)}</b><span class="muted small">${esc(s.team)} · minuti attesi ${Math.round(s.mins.mean)}'</span></div>${pill(s.level, s.pending)}</div>
       <h3 class="section-title">Ultime ${s.games.length} partite</h3>${gamesTable(s.games, DETAIL_COLS, s.mkey, s.k)}`);
   }));
   root.querySelectorAll('[data-line]').forEach(b => b.addEventListener('click', () => { const [pid, mk, k] = b.dataset.line.split('|'); lineChoice.set(`${pid}|${mk}`, Number(k)); rerender(false); }));

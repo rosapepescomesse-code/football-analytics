@@ -72,19 +72,11 @@ function estimate(sample, metric, side, B, params, venueNext) {
   const D = params.D[metric], k = params.k[metric], vw = params.venueW[metric] ?? 0.2;
   let sw = 0, swx = 0, sw2 = 0, svw = 0, svx = 0, nv = 0;
   const norm = [];
-  // Protezione dalle partite eccezionali: ogni valore (già riportato a pari livello) è limitato a
-  // max(2 × mediana, mediana + 3·√mediana). Una sola partita da 18 corner non gonfia la stima.
-  const pre = [];
-  for (const r of sample) { const v = side === 'made' ? r.own[metric] : r.opp[metric]; if (v == null) continue; const d = side === 'made' ? r.delta : r.delta == null ? null : -r.delta; pre.push(v / gOf(d, D)); }
-  const srt = [...pre].sort((x, y) => x - y), med = srt.length ? srt[Math.floor(srt.length / 2)] : 0;
-  const capV = srt.length >= 5 && med > 0 ? Math.max(2 * med, med + 3 * Math.sqrt(med)) : Infinity;
-  let capped = 0;
   for (const r of sample) {
     const v = side === 'made' ? r.own[metric] : r.opp[metric];
     if (v == null) continue;
     const delta = side === 'made' ? r.delta : r.delta == null ? null : -r.delta;
-    let x = v / gOf(delta, D);
-    if (x > capV) { x = capV; capped++; }
+    const x = v / gOf(delta, D);
     norm.push(x);
     sw += r.w; swx += r.w * x; sw2 += r.w * r.w;
     if (venueNext != null && r.isHome === venueNext) { svw += r.w; svx += r.w * x; nv++; }
@@ -97,7 +89,7 @@ function estimate(sample, metric, side, B, params, venueNext) {
   const neff = sw * sw / sw2;
   const m = meanOf(norm);
   const varN = norm.length > 2 ? norm.reduce((s, x) => s + (x - m) ** 2, 0) / (norm.length - 1) : null;
-  return { est: fin, general: est, venue: ven, nv, wv, n: norm.length, neff, sw, capped, disp: varN != null && m > 0 ? varN / m : null };
+  return { est: fin, general: est, venue: ven, nv, wv, n: norm.length, neff, sw, disp: varN != null && m > 0 ? varN / m : null };
 }
 
 function ratioEst(sample, num, den, side, base, kDen = 60) {

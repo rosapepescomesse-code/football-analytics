@@ -1,11 +1,10 @@
-import { checkPass, fetchT } from './_lib.js';
 // Funzione server (Vercel): quote Bet365 tramite il servizio Apify "zen-studio/bet365-real-time-odds".
 // Serve la variabile d'ambiente APIFY_TOKEN (Vercel → Settings → Environment Variables).
 // path=search&q=…  → cerca la partita · path=match&id=…&tab=…&markets=… → mercati della partita
 const BASE = 'https://zen-studio--bet365-real-time-odds.apify.actor';
 export default async function handler(req, res) {
   const pass = process.env.APP_PASSWORD;
-  if (!checkPass(req, res)) return;
+  if (pass && req.headers['x-app-pass'] !== pass) return res.status(401).json({ error: 'Password errata o mancante.' });
   const token = process.env.APIFY_TOKEN;
   if (!token) return res.status(503).json({ error: 'Quote Bet365 non configurate: manca APIFY_TOKEN su Vercel.', code: 'NO_TOKEN' });
   const q = req.query || {};
@@ -19,7 +18,7 @@ export default async function handler(req, res) {
     url = `${BASE}/match/${q.id}?${p}`;
   } else return res.status(400).json({ error: 'Richiesta non valida' });
   try {
-    const r = await fetchT(url, {}, 55000);
+    const r = await fetch(url);
     const txt = await r.text();
     let body; try { body = JSON.parse(txt); } catch { body = { raw: txt.slice(0, 500) }; }
     if (!r.ok) return res.status(r.status === 402 ? 402 : 502).json({ error: body?.error?.message || body?.error || `Bet365 non raggiungibile (${r.status})` });

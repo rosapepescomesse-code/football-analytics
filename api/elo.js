@@ -1,14 +1,13 @@
-import { checkPass, fetchT } from './_lib.js';
 // Funzione server (Vercel): rating Elo di tutti i club europei da ClubElo (clubelo.com, gratuito, senza chiave).
 // Restituisce { date, response: [{ c: club, k: paese, l: livello, e: elo }] }. Con ?date=AAAA-MM-GG i valori di quel giorno
 // (serve al backtest: per una partita passata si usa la forza che le squadre avevano PRIMA della partita).
 export default async function handler(req, res) {
   const pass = process.env.APP_PASSWORD;
-  if (!checkPass(req, res)) return;
+  if (pass && req.headers['x-app-pass'] !== pass) return res.status(401).json({ error: 'Password errata o mancante.' });
   const q = String(req.query?.date || '');
   const d = /^\d{4}-\d{2}-\d{2}$/.test(q) ? q : new Date().toISOString().slice(0, 10);
   try {
-    const r = await fetchT(`http://api.clubelo.com/${d}`, {}, 12000);
+    const r = await fetch(`http://api.clubelo.com/${d}`);
     if (!r.ok) return res.status(502).json({ error: `ClubElo non raggiungibile (${r.status})` });
     const lines = (await r.text()).trim().split(/\r?\n/);
     const head = (lines.shift() || '').split(',');

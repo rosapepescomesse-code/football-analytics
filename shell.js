@@ -4,7 +4,6 @@
 import { icon, markSvg, openModal, APP_VERSION, APP_DATE, update, checkUpdate } from './ui.js';
 import { store, net } from './slip.js';
 import { allPreds } from './predlog.js';
-import { scoreSet, wilson, MIN_N } from './value.js';
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -17,8 +16,6 @@ const SPORT_API = { calcio: 'football', nba: 'nba' };
 
 // Novità reali delle ultime versioni
 const CHANGELOG = [
-  ['13.1', 'Torna l\'interfaccia della 12: restano il nuovo motore (classi di valore solo con quota reale, Candidato A/B/C, tre indicatori), lo scanner con filtri e la verifica con intervalli di confidenza.'],
-  ['13.0', 'Valore separato dalla probabilità: classi Fortissimo · Molto forte · Forte · Interessante solo con una quota reale verificata; senza quota la selezione è un Candidato statistico (grado A/B/C). Tre indicatori in ogni scheda (probabilità, affidabilità, valore). Scanner senza numero fisso, con vista selettiva e filtri su valore atteso, vantaggio, affidabilità e formazioni ufficiali. Verifica con intervalli di confidenza e tabella per competizione. Interfaccia ridisegnata come terminale di analisi, cruscotto con rendimento reale del modello.'],
   ['12.1', 'La quota giusta minima vale sempre (prima una quota API più alta la scavalcava). Quote API senza margine o lontanissime dalla stima vengono scartate e segnalate: di solito appartengono a un\'altra linea.'],
   ['12.0', 'Nuova identità BetLab Intelligence (logo, palette, icone, banda di probabilità, pannello Sistema). Studio più diretto: massimo 10 segnali per partita, classe dai dati e dal metodo (es. duello sui falli), ammonito a parte senza classe, quote oltre 2,50 in fondo, tolta la doppia del giorno.'],
   ['11.0', 'Motore riscritto: modelli per mercato, forza delle squadre (ClubElo), GOAL/NO GOAL, ammoniti, ritardi, valore atteso sulla quota Bet365, verifica e backtest, doppie in alto.'],
@@ -42,61 +39,16 @@ function renderChip() {
     : `${(net.inflight || 0) > 0 ? `Richieste in corso: ${net.inflight}. ` : ''}${quota != null ? `Richieste ${api === 'nba' ? 'API-NBA' : 'API-Football'} rimaste oggi: ${nf(quota)}` : 'Connesso'}${recentErr ? ` · ultimo errore: ${net.lastErr.msg}` : ''}`;
 }
 
-// ---------- Cruscotto della pagina iniziale ----------
-// Tre riquadri con dati reali: rendimento del modello (registro verificato), ultimi esiti, stato di dati e motore.
-// Nessun numero dimostrativo: senza esiti verificati il riquadro lo dice.
-const pctS = p => (p == null ? '–' : Math.round(p * 100) + '%');
-const f3 = v => (v == null ? '–' : v.toFixed(3).replace('.', ','));
-const sgn = v => (v >= 0 ? '+' : '') + Math.round(v * 100) + '%';
+// ---------- Riepilogo del motore nella pagina iniziale ----------
 async function engineReadout() {
   const el = $('#engine-readout');
   if (!el) return;
   const calib = store.get(CFG.sport === 'nba' ? 'nba-calib' : 'fa-calib');
   const preds = (await allPreds()).filter(x => x.sport === CFG.sport);
-  const done = preds.filter(x => x.y === 0 || x.y === 1);
-  const api = SPORT_API[CFG.sport], quota = net.quota?.[api];
+  const done = preds.filter(x => x.y === 0 || x.y === 1).length;
   el.innerHTML = `<dt>Motore</dt><dd><b>${esc(CFG.modelVersion)}</b></dd>
     <dt>Calibrazione</dt><dd>${calib ? `appresa · ${Object.keys(calib).length} gruppi` : 'prudente di base'}</dd>
-    <dt>Richieste API rimaste</dt><dd>${quota != null ? `<b>${nf(quota)}</b>` : 'non ancora lette'}</dd>
-    <dt>Ultimo dato ricevuto</dt><dd>${net.lastOk ? hhmm(net.lastOk.at) : '–'}</dd>
-    <dt>Ultimo errore</dt><dd class="${net.lastErr ? 'badc' : ''}">${net.lastErr ? `${hhmm(net.lastErr.at)} · ${esc(String(net.lastErr.msg).slice(0, 60))}` : 'nessuno'}</dd>`;
-  const m = $('#dash-model');
-  if (m) {
-    const sc = scoreSet(done), shownS = scoreSet(done.filter(x => x.shown !== false));
-    const base = sc.n ? scoreSet(done.map(x => ({ ...x, p: sc.hit }))) : null;
-    const ci = sc.n ? wilson(Math.round(sc.hit * sc.n), sc.n) : null;
-    m.innerHTML = `<h4>Rendimento del modello</h4>${!sc.n ? `<p class="small muted">${nf(preds.length)} previsioni registrate, nessuna ancora verificata. Dopo le partite apri <b>Verifica</b> e premi "Verifica esiti": qui compariranno calibrazione e rendimento reali.</p>` : `
-      <div class="mini-kpis">
-        <div><span>Esiti</span><b>${nf(sc.n)}</b></div>
-        <div><span>Stima media</span><b>${pctS(sc.meanP)}</b></div>
-        <div><span>Riuscite</span><b>${pctS(sc.hit)}</b><small>${ci ? `${pctS(ci.lo)}–${pctS(ci.hi)}` : ''}</small></div>
-        <div><span>Brier</span><b class="${sc.brier < base.brier ? 'okc' : 'badc'}">${f3(sc.brier)}</b><small>rif. ${f3(base.brier)}</small></div>
-        ${sc.withOdds ? `<div><span>ROI (quote reali)</span><b class="${sc.roi >= 0 ? 'okc' : 'badc'}">${sgn(sc.roi)}</b><small>${sc.withOdds} giocate</small></div>` : ''}
-        <div><span>Mostrate</span><b>${pctS(shownS.hit)}</b><small>${nf(shownS.n)} esiti</small></div>
-      </div>${sc.n < MIN_N ? `<p class="small muted">Meno di ${MIN_N} esiti: numeri ancora indicativi.</p>` : ''}`}`;
-  }
-  const r = $('#dash-recent');
-  if (r) {
-    const last = [...done].sort((a, b) => Date.parse(b.kickoff) - Date.parse(a.kickoff)).slice(0, 6);
-    r.innerHTML = `<h4>Ultimi esiti verificati</h4>${last.length ? `<ul class="recent">${last.map(x => `<li><span class="rc-l"><b>${esc(x.label || '')}</b><small>${esc(x.match || '')}</small></span><span class="rc-p">${pctS(x.p)}</span><span class="rc-y ${x.y ? 'okc' : 'badc'}">${icon(x.y ? 'ok' : 'ko', 'sm')}</span></li>`).join('')}</ul>` : '<p class="small muted">Nessun esito verificato.</p>'}`;
-  }
-}
-
-// Navigazione principale: Partite · Scanner · Verifica (usa i pulsanti esistenti, evidenzia la vista attiva)
-function bindViewNav() {
-  const nav = $('.view-nav');
-  if (!nav) return;
-  const go = { picker: () => $('#home-link')?.click(), scanner: () => $('#scan-btn')?.click(), lab: () => $('#lab-btn')?.click() };
-  nav.querySelectorAll('[data-goto]').forEach(b => b.addEventListener('click', () => go[b.dataset.goto]?.()));
-  const sync = () => {
-    const vis = ['picker', 'scanner', 'analysis', 'lab'].find(id => { const e = document.getElementById(id); return e && !e.classList.contains('hidden'); }) || 'picker';
-    const cur = vis === 'analysis' ? 'picker' : vis;
-    nav.querySelectorAll('[data-goto]').forEach(b => b.classList.toggle('on', b.dataset.goto === cur));
-    document.body.dataset.view = vis;
-  };
-  const mo = new MutationObserver(sync);
-  for (const id of ['picker', 'scanner', 'analysis', 'lab']) { const e = document.getElementById(id); if (e) mo.observe(e, { attributes: true, attributeFilter: ['class'] }); }
-  sync();
+    <dt>Registro</dt><dd>${nf(preds.length)} previsioni · ${nf(done)} verificate</dd>`;
 }
 
 // ---------- Schermata iniziale: passi di avvio reali ----------
@@ -276,7 +228,7 @@ function openHelp() {
     <div class="sys-id">${markSvg()}<div><h2>COME FUNZIONA</h2><p>Guida rapida a BetLab Intelligence</p></div></div>
     <div class="sys-sec"><h4><span>${icon('search')}1 · Scegli la partita</span></h4><p class="small muted">Scegli ${nba ? 'la notte' : 'il giorno'}, cerca la squadra e tocca la partita. In alto passi da Calcio a NBA. ${nba ? '' : 'La stella accanto a un campionato lo mette tra i preferiti.'}</p></div>
     <div class="sys-sec"><h4><span>${icon('podium')}2 · Leggi lo studio</span></h4><p class="small muted">Vedi al massimo 10 segnali, in ordine di classifica. Su ogni scheda trovi la linea, la probabilità, la quota giusta e il contesto della partita. ${nba ? '' : 'Trovi anche i criteri del metodo: ✓ rispettato, ✗ no.'} La banda mostra la stima (punto), l'incertezza (fascia) e la quota Bet365 (linea arancio): se il punto supera la linea c'è valore.</p></div>
-    <div class="sys-sec"><h4><span>${icon('gem')}3 · Le classi</span></h4><p class="small muted">Tre misure separate in ogni scheda: <b>probabilità</b> (quanto è probabile l'evento), <b>affidabilità</b> (qualità dei dati) e <b>valore</b> (probabilità × quota − 1, solo con una quota reale). Le classi di valore — <b>Fortissimo</b>, <b>Molto forte</b>, <b>Forte</b>, <b>Interessante</b> — richiedono una quota verificata (API o inserita da te). Senza quota la selezione è un <b>Candidato</b> con grado statistico A/B/C: forza dei dati, non una giocata di valore. <b>Da evitare</b>: contraddizioni importanti o quota che paga meno del giusto. Titolarità non confermata: al massimo Forte.</p></div>
+    <div class="sys-sec"><h4><span>${icon('gem')}3 · Le classi</span></h4><p class="small muted"><b>${nba ? 'Fortissimo' : 'Top'}</b> e <b>Forte</b>: dati e conferme concordano. <b>${nba ? 'Medio / Interessante' : 'Interessante'}</b>: da valutare. <b>Da evitare</b>: contraddizioni o quota senza valore. Le quote oltre 2,50 sono in fondo, senza classe${nba ? '' : ', come l\'ammonito'}.</p></div>
     <div class="sys-sec"><h4><span>${icon('trend')}4 · La quota Bet365</span></h4><p class="small muted">Se il collegamento Bet365 è attivo, l'app usa le linee e le quote vere e scarta quelle troppo basse o senza vantaggio. Se non è attivo, inserisci tu la quota nella scheda: conviene giocare solo sopra la quota indicata ("conviene sopra…").</p></div>
     <div class="sys-sec"><h4><span>${icon('link')}5 · Doppia, scanner e selezioni</span></h4><p class="small muted"><b>Doppia della partita</b>: le prime due della classifica combinate. <b>Scanner</b>: studia tutte le partite ${nba ? 'della notte' : 'di un campionato'} e crea la classifica generale. <b>+ Selezione</b> aggiunge una giocata al tasto Selezioni; da lì la salvi nello storico quando giochi.</p></div>
     <div class="sys-sec"><h4><span>${icon('refresh')}6 · Storico e verifica</span></h4><p class="small muted">Nello <b>Storico</b> premi "Verifica esiti" per vedere quali giocate sono entrate. Con "Trasferisci" porti lo storico dal telefono al PC e viceversa. "Verifica modello" (pagina iniziale) mostra quanto escono davvero le giocate per classe e per fascia di quota.</p></div>
@@ -292,8 +244,6 @@ export function initShell(cfg) {
   bootSplash();
   renderChip();
   engineReadout();
-  bindViewNav();
-  addEventListener('betlab:net', () => { clearTimeout(engineReadout.t); engineReadout.t = setTimeout(engineReadout, 400); });
   addEventListener('betlab:net', renderChip);
   addEventListener('online', renderChip); addEventListener('offline', renderChip);
   const sys = $('#sys-btn'); if (sys) sys.onclick = openSystem;

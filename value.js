@@ -3,34 +3,11 @@
 // dall'affidabilità dei dati e dalle contraddizioni, mai dalla sola probabilità di successo.
 import { clamp, logit, sigmoid, jointProb } from './prob.js';
 
-// Classi di VALORE (servono una quota reale verificata): Fortissimo · Molto forte · Forte · Interessante.
-// Senza quota una selezione è un "Candidato" statistico (grado A/B/C = forza dei dati), mai una giocata di valore.
-export const FB = { XX: 'Fortissimo', TOP: 'Fortissimo', MF: 'Molto forte', F: 'Forte', INT: 'Interessante', CAND: 'Candidato', NO: 'Da evitare' };
-export const NB = { XX: 'Fortissimo', MF: 'Molto forte', F: 'Forte', M: 'Medio', INT: 'Interessante', CAND: 'Candidato', NO: 'Da evitare' };
+export const FB = { TOP: 'Top', F: 'Forte', INT: 'Interessante', NO: 'Da evitare' };
+export const NB = { XX: 'Fortissimo', F: 'Forte', M: 'Medio', INT: 'Interessante', NO: 'Da evitare' };
 // Peso per ordinare e filtrare (le vecchie etichette restano per lo storico già salvato)
-export const LEVEL_W = { Top: 6, Fortissimo: 6, 'Molto forte': 5, Forte: 4, Medio: 3, Buona: 2, Interessante: 2, Candidato: 1.5, 'Da evitare': 0 };
+export const LEVEL_W = { Top: 5, Fortissimo: 5, 'Molto forte': 4, Forte: 4, Medio: 3, Buona: 2, Interessante: 2, 'Da evitare': 0 };
 export const levelW = l => LEVEL_W[l] ?? 1;
-export const STAT_W = { A: 0.85, B: 0.6, C: 0.1 }; // Candidato A sopra un Interessante già quotato senza vantaggio
-// ordine dentro la stessa classe: i candidati A prima dei B
-// v13.2: un "Interessante" con prezzo vero e valore atteso ≥ +2% sta sopra un Candidato senza quota
-// (prima una quota inserita dall'utente con valore poteva far sparire la selezione dalla classifica).
-export const rankW = s => levelW(s.level) + (s.level === 'Candidato' ? STAT_W[s.stat] || 0 : 0)
-  + (s.level === 'Interessante' && s.odds > 1 && s.ev >= 0.02 ? 0.5 : 0);
-
-// Classe di valore da una quota reale. stat = grado statistico (A/B/C), cap = tetto per titolarità incerta.
-// Soglie: EV = p·quota − 1; EV prudente con la probabilità del 25° percentile; edge = p − probabilità del bookmaker senza margine.
-export function valueClass({ ev, evLow, edge, rel, minor, stat, cap = null, top, mid }) {
-  if (ev < -0.03) return { level: 'Da evitare', why: `la quota paga meno della quota giusta (valore atteso ${Math.round(ev * 100)}%)` };
-  const e = edge ?? ev / 2;
-  let lv, why = null;
-  if (ev >= 0.08 && evLow >= 0.03 && e >= 0.04 && rel >= 0.72 && minor === 0 && stat === 'A') lv = top;
-  else if (ev >= 0.05 && evLow >= 0.01 && rel >= 0.64 && minor <= 1 && stat !== 'C') lv = mid;
-  else if (ev >= 0.03 && evLow >= -0.01 && rel >= 0.55 && minor <= 1) lv = 'Forte';
-  else { lv = 'Interessante'; why = ev < 0.03 ? 'prezzo in linea con la stima: nessun vantaggio misurabile' : 'valore presente ma dati o conferme non abbastanza solidi'; }
-  const order = [top, mid, 'Forte', 'Interessante'];
-  if (cap && order.indexOf(lv) < order.indexOf(cap)) { lv = cap; why = 'titolarità non confermata: classe limitata'; }
-  return { level: lv, why };
-}
 
 // ---------- Calibrazione ----------
 // p' = σ(a + b·logit p). Senza dati storici b = 0,9: leggera prudenza (nessuna frequenza è una certezza).
@@ -110,53 +87,48 @@ export const relLabel = r => (r >= 0.75 ? 'alta' : r >= 0.55 ? 'media' : 'bassa'
 // - con quota: valore atteso negativo → Da evitare; valore alto può promuovere di una classe.
 export const LONGSHOT = 2.5;
 const rate = w => (w && w.n10 >= 5 ? w.h10 / w.n10 : null);
-export function classifyFb(o) {
-  const st = statFb(o);
-  if (st.level === FB.NO) return st;
-  const stat = { Top: 'A', Forte: 'B' }[st.level] || 'C';
-  if (o.ev == null) return { level: FB.CAND, stat, why: st.why || 'manca una quota reale: candidato statistico, non una giocata di valore', pending: true, longshot: st.longshot };
-  if (st.longshot) return { ...st, stat };
-  const minor = (o.cons || []).filter(c => c.sev !== 'major').length;
-  return { ...valueClass({ ev: o.ev, evLow: o.evLow, edge: o.edge, rel: o.rel, minor, stat, cap: o.cap, top: FB.XX, mid: FB.MF }), stat, pending: false };
-}
-// Grado statistico (forza dei dati, senza prezzo)
-function statFb({ p, ev, evLow, rel, cons = [], fair, method = null, win = null }) {
+export function classifyFb({ p, ev, evLow, rel, cons = [], fair, method = null, win = null }) {
   const major = cons.filter(c => c.sev === 'major'), minor = cons.length - major.length;
   if (rel < 0.33) return { level: FB.NO, why: 'dati insufficienti per una stima affidabile' };
   if (major.length) return { level: FB.NO, why: major[0].text };
   // Bet365 trattiene un margine (6–8% sui mercati a due vie, di più sulle scale giocatori): una quota "giusta" ha già valore atteso
   // leggermente negativo. Da evitare solo se la quota paga nettamente meno del dovuto.
-  if (fair > LONGSHOT) return { level: FB.INT, why: 'quota alta (oltre 2,50): mostrata a parte, non viene classificata', longshot: true, pending: ev == null };
+  if (ev != null && ev < -0.1) return { level: FB.NO, why: `Bet365 paga molto meno della quota giusta (valore atteso ${Math.round(ev * 100)}%)` };
+  if (fair > LONGSHOT) return { level: FB.INT, why: 'quota alta (oltre 2,50): mostrata a parte, non viene classificata Forte o Top', longshot: true, pending: ev == null };
   const r = rate(win), m = method ? method.score : null;
   let lv = FB.INT, why = 'probabilità o conferme non sufficienti per Forte';
   // soglie pensate per quote giuste 1,50–2,20 (probabilità 45–67%): conta la conferma dei dati, non la probabilità altissima
   if (p >= 0.57 && rel >= 0.66 && minor === 0 && (m == null ? r != null && r >= 0.7 : m >= 3) && (r == null || r >= 0.55)) { lv = FB.TOP; why = null; }
   else if (p >= 0.5 && rel >= 0.55 && minor <= 1 && (m == null ? (r == null ? p >= 0.55 : r >= 0.6) : m >= 3 || (m === 2 && p >= 0.56 && rel >= 0.62)) && (r == null || r >= 0.45)) { lv = FB.F; why = null; }
   else if (m != null && m < 2) why = `metodo: ${m}/3 criteri rispettati`;
-  return { level: lv === FB.TOP ? 'Top' : lv, why };
+  if (ev != null) {
+    if (ev < -0.04 && lv !== FB.INT) { lv = FB.INT; why = 'la quota Bet365 paga meno della quota giusta'; }
+    else if (ev < 0.02 && lv === FB.TOP) { lv = FB.F; why = 'quota Bet365 in linea con la stima, senza vantaggio: Forte, non Top'; }
+    else if (ev >= 0.06 && evLow >= 0.02 && lv === FB.F && rel >= 0.68 && minor <= 1) { lv = FB.TOP; why = null; }
+    else if (ev >= 0.04 && lv === FB.INT && p >= 0.5 && rel >= 0.55 && minor <= 1 && (m == null || m >= 2)) { lv = FB.F; why = null; }
+  }
+  return { level: lv, why, pending: ev == null };
 }
 
 // ---------- Classi NBA: Fortissimo · Forte · Medio · Interessante (+ Da evitare) ----------
-export function classifyNba(o) {
-  const st = statNba(o);
-  if (st.level === NB.NO) return st;
-  const stat = { Fortissimo: 'A', Forte: 'B' }[st.level] || 'C';
-  if (o.ev == null) return { level: NB.CAND, stat, why: st.why || 'manca una quota reale: candidato statistico, non una giocata di valore', pending: true, longshot: st.longshot };
-  if (st.longshot) return { ...st, stat };
-  const minor = (o.cons || []).filter(c => c.sev !== 'major').length;
-  return { ...valueClass({ ev: o.ev, evLow: o.evLow, edge: o.edge, rel: o.rel, minor, stat, cap: o.cap, top: NB.XX, mid: NB.MF }), stat, pending: false };
-}
-function statNba({ p, ev, evLow, rel, cons = [], agree = 0, fair, win = null }) {
+export function classifyNba({ p, ev, evLow, rel, cons = [], agree = 0, fair, win = null }) {
   const major = cons.filter(c => c.sev === 'major'), minor = cons.length - major.length;
   if (rel < 0.33) return { level: NB.NO, why: 'dati insufficienti per una stima affidabile' };
   if (major.length) return { level: NB.NO, why: major[0].text };
+  if (ev != null && ev < -0.1) return { level: NB.NO, why: `Bet365 paga molto meno della quota giusta (valore atteso ${Math.round(ev * 100)}%)` };
   if (fair > LONGSHOT) return { level: NB.INT, why: 'quota alta (oltre 2,50): mostrata a parte, non viene classificata', longshot: true, pending: ev == null };
   const r = rate(win);
   let lv = NB.INT, why = 'probabilità o conferme non sufficienti';
   if (p >= 0.58 && rel >= 0.7 && agree >= 3 && minor === 0 && (r == null || r >= 0.6)) { lv = NB.XX; why = null; }
   else if (p >= 0.52 && rel >= 0.62 && agree >= 2 && minor <= 1 && (r == null || r >= 0.55)) { lv = NB.F; why = null; }
   else if (p >= 0.47 && rel >= 0.45 && (r == null || r >= 0.4)) { lv = NB.M; why = null; }
-  return { level: lv, why };
+  if (ev != null) {
+    if (ev < -0.04 && levelW(lv) > levelW(NB.M)) { lv = NB.M; why = 'la quota Bet365 paga meno della quota giusta'; }
+    else if (ev < 0.02 && lv === NB.XX) { lv = NB.F; why = 'quota Bet365 in linea con la stima, senza vantaggio: Forte, non Fortissimo'; }
+    else if (ev >= 0.08 && evLow >= 0.02 && lv === NB.F && rel >= 0.72 && minor === 0) { lv = NB.XX; why = null; }
+    else if (ev >= 0.04 && levelW(lv) < levelW(NB.F) && p >= 0.5 && rel >= 0.55 && minor <= 1) { lv = NB.F; why = null; }
+  }
+  return { level: lv, why, pending: ev == null };
 }
 
 // ---------- Fasce di quota (per capire dove il modello sbaglia) ----------
@@ -228,22 +200,6 @@ export function scoreSet(rows) {
   }
   return out;
 }
-// Intervallo di Wilson al 95% per una frequenza (riuscite su n)
-export function wilson(h, n, z = 1.96) {
-  if (!n) return null;
-  const p = h / n, d = 1 + z * z / n, c = p + z * z / (2 * n), m = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n));
-  return { lo: Math.max(0, (c - m) / d), hi: Math.min(1, (c + m) / d) };
-}
-// Intervallo al 95% del rendimento medio per giocata (puntata fissa 1): media ± 1,96 · deviazione / √n
-export function roiCI(rows) {
-  const q = rows.filter(x => (x.y === 0 || x.y === 1) && x.odds > 1);
-  if (q.length < 2) return null;
-  const r = q.map(x => (x.y ? x.odds - 1 : -1)), m = r.reduce((s, v) => s + v, 0) / r.length;
-  const sd = Math.sqrt(r.reduce((s, v) => s + (v - m) ** 2, 0) / (r.length - 1));
-  return { lo: m - 1.96 * sd / Math.sqrt(r.length), hi: m + 1.96 * sd / Math.sqrt(r.length), n: r.length };
-}
-export const MIN_N = 50; // sotto questa soglia una riga di verifica non dice ancora nulla
-
 // Curva di calibrazione: per fascia di probabilità prevista, quanto spesso è successo davvero
 export function calibrationBins(rows, edges = [0, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0001]) {
   const bins = edges.slice(0, -1).map((lo, i) => ({ lo, hi: edges[i + 1], n: 0, sumP: 0, hits: 0 }));
